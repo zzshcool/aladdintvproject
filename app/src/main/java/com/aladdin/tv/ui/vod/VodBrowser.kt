@@ -1,6 +1,7 @@
 package com.aladdin.tv.ui.vod
 
 import android.app.UiModeManager
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
@@ -31,8 +32,6 @@ import com.aladdin.tv.databinding.ActivityVodBrowserBinding
 import com.aladdin.tv.databinding.DialogVodSearchBinding
 import com.aladdin.tv.util.SystemUiUtils
 import com.aladdin.tv.vod.data.VodRepository
-import com.aladdin.tv.vod.data.VodSiteHealthRecord
-import com.aladdin.tv.vod.data.VodSiteHealthStatus
 import com.aladdin.tv.vod.model.VodCategory
 import com.aladdin.tv.vod.model.VodDetail
 import com.aladdin.tv.vod.model.VodEpisode
@@ -45,14 +44,18 @@ import com.aladdin.tv.vod.model.VodUiMode
 import com.aladdin.tv.vod.model.VodWatchHistoryItem
 import com.aladdin.tv.vod.network.VodHttpClient
 import com.aladdin.tv.vod.network.VodImageLoader
+import com.aladdin.tv.vod.parser.VodExtractedStream
 import com.aladdin.tv.vod.parser.VodSiteParser
+import com.aladdin.tv.vod.parser.VodStreamExtractor
 import com.aladdin.tv.vod.ui.VodChipAdapter
 import com.aladdin.tv.vod.ui.VodChipItem
 import com.aladdin.tv.vod.ui.VodEpisodeAdapter
+import com.aladdin.tv.vod.ui.VodNativePlayerController
 import com.aladdin.tv.vod.ui.VodNavRailAdapter
 import com.aladdin.tv.vod.ui.VodPlaySourceAdapter
 import com.aladdin.tv.vod.ui.VodPlaybackSnapshot
 import com.aladdin.tv.vod.ui.VodPosterAdapter
+import com.aladdin.tv.vod.ui.VodSettingsController
 import com.aladdin.tv.vod.ui.VodWebPlayerController
 import com.aladdin.tv.vod.ui.VodYearRailAdapter
 import com.aladdin.tv.vod.update.VodAppVersionInfo
@@ -84,7 +87,9 @@ class VodBrowser : AppCompatActivity() {
     private lateinit var imageLoader: VodImageLoader
     private lateinit var repository: VodRepository
     private lateinit var playerController: VodWebPlayerController
+    private lateinit var nativePlayerController: VodNativePlayerController
     private lateinit var updateController: VodUpdateController
+    private lateinit var settingsController: VodSettingsController
 
     private lateinit var navRailAdapter: VodNavRailAdapter
     private lateinit var yearRailAdapter: VodYearRailAdapter
@@ -134,12 +139,17 @@ class VodBrowser : AppCompatActivity() {
     private var loadMoreJob: Job? = null
     private var detailJob: Job? = null
     private var playSourcesJob: Job? = null
+    private var streamExtractJob: Job? = null
+    private var prefetchNextEpJob: Job? = null
+    private var isNativePlayerActive: Boolean = false
+    private var currentActiveSource: VodPlaySource? = null
+    private var currentResumeSec: Int = 0
+    private var currentNativeAttemptedWebFallback: Boolean = false
     private var hideControlsJob: Job? = null
     private var statusPillHideJob: Job? = null
     private var osdHideJob: Job? = null
     private var autoNextJob: Job? = null
     private var backgroundWarmupJob: Job? = null
-    private var healthProbeJob: Job? = null
     private var splashDismissJob: Job? = null
     private var splashShownAtMs: Long = 0L
     private var splashDismissed: Boolean = true
@@ -212,14 +222,81 @@ class VodBrowser : AppCompatActivity() {
             },
             onPlaybackStarted = {
                 hidePlayerStatusPill()
+                prefetchNextEpisodeIfAvailable()
             },
             onPlaybackEnded = {
                 handleEpisodePlaybackEnded()
+            },
+            onPlaybackProgress = { snap ->
+                saveCurrentPlaybackProgress(snap)
+            },
+            onPlaybackResumed = { resumedSec ->
+                showPlayerStatusPill("已從 ${formatDurationSec(resumedSec)} 繼續播放", autoDismissMs = 2800L)
+            },
+            onStreamSniffed = { sniffedStream ->
+                promoteSniffedStreamToNative(sniffedStream)
+            },
+        )
+        nativePlayerController = VodNativePlayerController(
+            context = this,
+            host = binding.playerNativeHost,
+            onPlaybackStarted = {
+                hidePlayerStatusPill()
+                prefetchNextEpisodeIfAvailable()
+            },
+            onPlaybackEnded = {
+                handleEpisodePlaybackEnded()
+            },
+            onPlaybackProgress = { snap ->
+                saveCurrentPlaybackProgress(snap)
+            },
+            onPlaybackResumed = { resumedSec ->
+                showPlayerStatusPill("已從 ${formatDurationSec(resumedSec)} 繼續播放", autoDismissMs = 2800L)
+            },
+            onPlaybackError = { reason ->
+                handleNativePlaybackError(reason)
+            },
+            onSurfaceTapped = {
+                if (binding.playerSourceDrawer.visibility == View.VISIBLE ||
+                    binding.playerEpisodeDrawer.visibility == View.VISIBLE
+                ) {
+                    closePlayerDrawers()
+                } else if (binding.playerTopBar.visibility == View.VISIBLE) {
+                    hidePlayerControls(showSmallButton = true)
+                } else {
+                    showPlayerControls()
+                }
             },
         )
         updateController = VodUpdateController(this) { remote ->
             renderUpdateButtonState(remote)
         }
+        settingsController = VodSettingsController(
+            activity = this,
+            repository = repository,
+            updateController = updateController,
+            isTvUiProvider = { isTvUi },
+            warmupSummaryProvider = { buildWarmupSummaryText() },
+            cacheSizeBytesProvider = { httpClient.cacheSizeBytes() + imageLoader.diskCacheSizeBytes() },
+            showManagedDialog = { showManagedDialog(it) },
+            onApplyThemeMode = { applyThemeModeDelegate(it) },
+            onRestartWarmup = { startBackgroundWarmup(initialDelayMs = 0L) },
+            onClearAllCache = {
+                backgroundWarmupJob?.cancel()
+                warmupDoneCount = 0
+                warmupCompleted = false
+                imageLoader.clear()
+                httpClient.clearCache()
+                repository.clearMemoryCache()
+            },
+            onRecordsChanged = {
+                when (browseMode) {
+                    BrowseMode.FAVORITES -> showFavorites()
+                    BrowseMode.HISTORY -> showWatchHistory()
+                    else -> Unit
+                }
+            },
+        )
 
         refreshYearOptionsIfNeeded()
 
@@ -548,231 +625,8 @@ class VodBrowser : AppCompatActivity() {
         else -> getString(R.string.vod_warmup_idle)
     }
 
-    private fun buildHealthSummaryText(): String {
-        val (healthy, abnormal, unknown) = repository.healthMonitor.countSummary()
-        val total = VodSite.entries.size
-        return when {
-            unknown == total -> getString(R.string.vod_health_summary_unknown)
-            abnormal > 0 -> getString(R.string.vod_health_summary_warn, healthy, total, abnormal)
-            else -> getString(R.string.vod_health_summary_ok, healthy, total)
-        }
-    }
-
     private fun showSettingsMenu() {
-        val themeLabel = when (repository.getThemeMode()) {
-            VodThemeMode.DARK -> getString(R.string.vod_theme_dark)
-            VodThemeMode.LIGHT -> getString(R.string.vod_theme_light)
-            VodThemeMode.SYSTEM -> getString(R.string.vod_theme_system)
-        }
-        val uiLabel = when (repository.getUiMode()) {
-            VodUiMode.AUTO -> {
-                val active = getString(if (isTvUi) R.string.vod_ui_mode_tv_short else R.string.vod_ui_mode_phone_short)
-                "${getString(R.string.vod_ui_mode_auto_short)}（$active）"
-            }
-
-            VodUiMode.TV -> getString(R.string.vod_ui_mode_tv_short)
-            VodUiMode.PHONE -> getString(R.string.vod_ui_mode_phone_short)
-        }
-        val remoteUpdate = updateController.getLatestRemoteUpdate()
-        val updateLabel = if (remoteUpdate != null) {
-            getString(R.string.vod_settings_item_update_new, remoteUpdate.versionName)
-        } else {
-            getString(R.string.vod_settings_item_update, updateController.getVersionSummaryText())
-        }
-
-        val items = arrayOf(
-            getString(R.string.vod_settings_item_theme, themeLabel),
-            getString(R.string.vod_settings_item_ui_mode, uiLabel),
-            getString(R.string.vod_settings_item_health, buildHealthSummaryText()),
-            getString(R.string.vod_settings_item_warmup, buildWarmupSummaryText()),
-            updateLabel,
-            getString(R.string.vod_settings_item_clear_cache),
-            getString(R.string.vod_settings_item_clear_records),
-        )
-
-        val settingsDialog = AlertDialog.Builder(this)
-            .setTitle(R.string.vod_settings_title)
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> showThemeModeDialog()
-                    1 -> showUiModeDialog()
-                    2 -> showSiteHealthDialog(autoStartProbe = false)
-                    3 -> {
-                        startBackgroundWarmup(initialDelayMs = 0L)
-                        Toast.makeText(this, R.string.vod_warmup_started_toast, Toast.LENGTH_SHORT).show()
-                    }
-
-                    4 -> updateController.onUpdateButtonClicked()
-                    5 -> {
-                        backgroundWarmupJob?.cancel()
-                        warmupDoneCount = 0
-                        warmupCompleted = false
-                        imageLoader.clear()
-                        httpClient.clearCache()
-                        repository.clearMemoryCache()
-                        Toast.makeText(this, R.string.vod_cache_cleared, Toast.LENGTH_SHORT).show()
-                    }
-
-                    6 -> {
-                        showManagedDialog(
-                            AlertDialog.Builder(this)
-                                .setMessage(R.string.vod_clear_records_confirm)
-                                .setPositiveButton(R.string.vod_clear_history) { _, _ ->
-                                    repository.clearWatchHistory()
-                                    repository.clearSearchHistory()
-                                    if (browseMode == BrowseMode.HISTORY) showWatchHistory()
-                                    Toast.makeText(this, R.string.vod_records_cleared, Toast.LENGTH_SHORT).show()
-                                }
-                                .setNegativeButton(R.string.vod_close, null)
-                                .create()
-                        )
-                    }
-                }
-            }
-            .setNegativeButton(R.string.vod_close, null)
-            .create()
-        showManagedDialog(settingsDialog)
-    }
-
-    private fun showSiteHealthDialog(autoStartProbe: Boolean) {
-        val messageView = TextView(this).apply {
-            val padH = (22 * resources.displayMetrics.density).toInt()
-            val padV = (12 * resources.displayMetrics.density).toInt()
-            setPadding(padH, padV, padH, padV)
-            setTextColor(ContextCompat.getColor(this@VodBrowser, R.color.vod_text_primary))
-            textSize = 13f
-            setLineSpacing(0f, 1.3f)
-            text = formatSiteHealthReport(repository.healthMonitor.getAllRecords(), probing = autoStartProbe)
-        }
-        val scroll = android.widget.ScrollView(this).apply { addView(messageView) }
-
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(R.string.vod_health_dialog_title)
-            .setView(scroll)
-            .setPositiveButton(R.string.vod_health_probe_now, null)
-            .setNegativeButton(R.string.vod_close, null)
-            .create()
-
-        fun triggerProbe() {
-            healthProbeJob?.cancel()
-            val probeBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-            probeBtn?.isEnabled = false
-            messageView.text = formatSiteHealthReport(repository.healthMonitor.getAllRecords(), probing = true)
-            healthProbeJob = lifecycleScope.launch {
-                try {
-                    val checked = repository.runFullSiteHealthCheck {
-                        if (dialog.isShowing) {
-                            messageView.text = formatSiteHealthReport(
-                                repository.healthMonitor.getAllRecords(),
-                                probing = true,
-                            )
-                        }
-                    }
-                    if (dialog.isShowing) {
-                        messageView.text = formatSiteHealthReport(checked, probing = false)
-                    }
-                } finally {
-                    if (dialog.isShowing) {
-                        probeBtn?.isEnabled = true
-                    }
-                }
-            }
-        }
-
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
-                triggerProbe()
-            }
-            if (autoStartProbe) {
-                triggerProbe()
-            }
-        }
-        dialog.setOnDismissListener {
-            healthProbeJob?.cancel()
-        }
-        showManagedDialog(dialog)
-    }
-
-    private fun formatSiteHealthReport(records: List<VodSiteHealthRecord>, probing: Boolean): String {
-        val sb = StringBuilder()
-        if (probing) {
-            sb.append(getString(R.string.vod_health_probing)).append("\n\n")
-        }
-        val now = System.currentTimeMillis()
-        for (r in records) {
-            val statusLabel = when (r.status) {
-                VodSiteHealthStatus.HEALTHY -> getString(R.string.vod_health_status_ok)
-                VodSiteHealthStatus.HTML_CHANGED -> getString(R.string.vod_health_status_html_changed)
-                VodSiteHealthStatus.CLOUDFLARE_BLOCKED -> getString(R.string.vod_health_status_cloudflare)
-                VodSiteHealthStatus.HTTP_ERROR -> getString(R.string.vod_health_status_http_error)
-                VodSiteHealthStatus.NETWORK_ERROR -> getString(R.string.vod_health_status_network_error)
-                VodSiteHealthStatus.UNKNOWN -> getString(R.string.vod_health_status_unknown)
-            }
-            sb.append("[").append(statusLabel).append("] ")
-                .append(r.site.displayName)
-                .append(" (").append(r.site.primaryHost).append(")\n")
-            if (r.detailMessage.isNotBlank()) {
-                sb.append("  ").append(r.detailMessage)
-                if (r.isInCooldown(now)) {
-                    val remainMin = ((r.cooldownUntilMs - now) / 60_000L + 1L).coerceAtLeast(1L)
-                    sb.append(" · 自動跳過中（約 ${remainMin} 分鐘）")
-                }
-                sb.append("\n")
-            }
-        }
-        return sb.toString().trimEnd()
-    }
-
-    private fun showThemeModeDialog() {
-        val modes = listOf(VodThemeMode.DARK, VodThemeMode.LIGHT, VodThemeMode.SYSTEM)
-        val labels = arrayOf(
-            getString(R.string.vod_theme_dark),
-            getString(R.string.vod_theme_light),
-            getString(R.string.vod_theme_system),
-        )
-        val current = repository.getThemeMode()
-        val checkedIdx = modes.indexOf(current).coerceAtLeast(0)
-
-        showManagedDialog(
-            AlertDialog.Builder(this)
-                .setTitle(R.string.vod_theme_dialog_title)
-                .setSingleChoiceItems(labels, checkedIdx) { dialog, which ->
-                    val chosen = modes.getOrNull(which) ?: VodThemeMode.DARK
-                    dialog.dismiss()
-                    if (chosen != current) {
-                        repository.setThemeMode(chosen)
-                        applyThemeModeDelegate(chosen)
-                    }
-                }
-                .setNegativeButton(R.string.vod_close, null)
-                .create()
-        )
-    }
-
-    private fun showUiModeDialog() {
-        val modes = listOf(VodUiMode.AUTO, VodUiMode.TV, VodUiMode.PHONE)
-        val labels = arrayOf(
-            getString(R.string.vod_ui_mode_auto),
-            getString(R.string.vod_ui_mode_tv),
-            getString(R.string.vod_ui_mode_phone),
-        )
-        val current = repository.getUiMode()
-        val checkedIdx = modes.indexOf(current).coerceAtLeast(0)
-
-        showManagedDialog(
-            AlertDialog.Builder(this)
-                .setTitle(R.string.vod_ui_mode_dialog_title)
-                .setSingleChoiceItems(labels, checkedIdx) { dialog, which ->
-                    val chosen = modes.getOrNull(which) ?: VodUiMode.AUTO
-                    dialog.dismiss()
-                    if (chosen != current) {
-                        repository.setUiMode(chosen)
-                        recreate()
-                    }
-                }
-                .setNegativeButton(R.string.vod_close, null)
-                .create()
-        )
+        settingsController.showSettingsMenu()
     }
 
     // ==================== 1. 瀏覽頁初始化 ====================
@@ -1383,12 +1237,17 @@ class VodBrowser : AppCompatActivity() {
 
         val items = history.mapNotNull { h ->
             val site = VodSite.fromId(h.siteId) ?: return@mapNotNull null
+            val progressHint = when {
+                h.progressPercent > 0 -> "上次：${h.episodeTitle} · ${h.progressPercent}%"
+                h.positionSec >= 15 -> "上次：${h.episodeTitle} · ${formatDurationSec(h.positionSec)}"
+                else -> "上次：${h.episodeTitle}"
+            }
             VodItem(
                 site = site,
                 title = h.showTitle,
                 detailUrl = h.detailUrl,
                 posterUrl = h.posterUrl,
-                remark = "上次：${h.episodeTitle}",
+                remark = progressHint,
             )
         }
         binding.btnClearHistory.visibility = if (items.isNotEmpty()) View.VISIBLE else View.GONE
@@ -1767,31 +1626,63 @@ class VodBrowser : AppCompatActivity() {
         binding.btnPlayerNextEp.setOnClickListener {
             stepEpisode(+1)
         }
+        binding.btnPlayerSkipIntro.setOnClickListener {
+            seekActivePlayerBy(+90, "跳過片頭 +90 秒")
+            scheduleAutoHideControls()
+        }
         binding.btnPlayerSpeed.setOnClickListener {
             speedIndex = (speedIndex + 1) % SPEED_STEPS.size
             val nextRate = SPEED_STEPS[speedIndex]
             playerController.setPlaybackRate(nextRate)
+            nativePlayerController.setPlaybackRate(nextRate)
             updateSpeedButtonLabel()
             showPlayerStatusPill("播放速度：${formatSpeed(nextRate)}", autoDismissMs = 2000L)
             scheduleAutoHideControls()
         }
+        binding.btnPlayerAspect.setOnClickListener {
+            val fill = nativePlayerController.toggleFillScreen()
+            updateAspectButtonLabel()
+            showPlayerStatusPill(
+                if (fill) "畫面比例：滿版" else "畫面比例：原比例",
+                autoDismissMs = 2000L,
+            )
+            scheduleAutoHideControls()
+        }
         binding.btnPlayerWebMode.setOnClickListener {
-            val nextTheater = !playerController.theaterMode
-            playerController.setTheaterMode(nextTheater)
-            updateWebModeButtonLabel()
+            val detail = currentDetail
+            val src = currentActiveSource
+            if (isNativePlayerActive && detail != null && src != null) {
+                val curSec = nativePlayerController.getSnapshot().currentSec
+                showPlayerStatusPill("已切換至網頁播放器模式…", autoDismissMs = 2500L)
+                playSourceWithDualEngine(detail.site, src, curSec, forceWebView = true)
+            } else {
+                val nextTheater = !playerController.theaterMode
+                playerController.setTheaterMode(nextTheater)
+                updateWebModeButtonLabel()
+            }
             scheduleAutoHideControls()
         }
         binding.btnPlayerReload.setOnClickListener {
             showPlayerStatusPill("正在重新載入目前片源…")
-            playerController.reload()
+            val detail = currentDetail
+            val src = currentActiveSource
+            if (isNativePlayerActive && detail != null && src != null) {
+                val curSec = nativePlayerController.getSnapshot().currentSec
+                playSourceWithDualEngine(detail.site, src, curSec, forceWebView = false)
+            } else {
+                playerController.reload()
+            }
             scheduleAutoHideControls()
         }
         binding.btnPlayerCrossSite.setOnClickListener {
             val title = currentDetail?.title ?: currentDetailItem?.title ?: return@setOnClickListener
+            streamExtractJob?.cancel()
             closePlayerDrawers()
             hidePlayerStatusPill()
             hidePlayerOsd()
+            nativePlayerController.stopAndRelease()
             playerController.stopAndRelease()
+            isNativePlayerActive = false
             crossSiteSearchTitle(title)
         }
     }
@@ -1799,6 +1690,7 @@ class VodBrowser : AppCompatActivity() {
     private fun startPlayback(episode: VodEpisode) {
         val detail = currentDetail ?: return
         autoNextJob?.cancel()
+        streamExtractJob?.cancel()
         hidePlayerOsd()
         imageLoader.trimMemory()
         currentPlayingEpisode = episode
@@ -1807,6 +1699,7 @@ class VodBrowser : AppCompatActivity() {
         playerController.setTheaterMode(true)
         updateWebModeButtonLabel()
         updateSpeedButtonLabel()
+        updateAspectButtonLabel()
 
         val initialSources = repository.buildPlaySourcesFromDetail(detail, selectedDetailLineIndex, episode)
         if (initialSources.isEmpty()) {
@@ -1828,7 +1721,15 @@ class VodBrowser : AppCompatActivity() {
         val currentLineEpisodes = detail.sourceLines.getOrNull(selectedDetailLineIndex)?.episodes.orEmpty()
         playerEpisodeAdapter.submit(currentLineEpisodes, activeUrl = episode.playUrl)
 
+        val savedHistory = repository.findHistoryForShow(detail.detailUrl)
+        val resumeSec = if (savedHistory?.playUrl == episode.playUrl && savedHistory.positionSec >= 15) {
+            savedHistory.positionSec
+        } else {
+            0
+        }
+
         playSourcesJob?.cancel()
+        prefetchNextEpJob?.cancel()
         if (detail.site == VodSite.DRAMAQ_XYZ || detail.site == VodSite.DRAMASQ_IO) {
             showPlayerControls()
             showPlayerStatusPill("正在解析可用片源…")
@@ -1850,17 +1751,17 @@ class VodBrowser : AppCompatActivity() {
                     updatePlayerHeader(detail, episode, dynamicSources[0])
                     saveWatchHistory(detail, episode, dynamicSources[0])
                     showPlayerStatusPill("正在載入 ${dynamicSources[0].label} (1/${dynamicSources.size})…")
-                    playerController.play(detail.site, dynamicSources[0])
+                    playSourceWithDualEngine(detail.site, dynamicSources[0], resumeSec, forceWebView = false)
                 } else {
                     saveWatchHistory(detail, episode, activeSource)
                     showPlayerStatusPill("正在載入 ${activeSource.label}…")
-                    playerController.play(detail.site, activeSource)
+                    playSourceWithDualEngine(detail.site, activeSource, resumeSec, forceWebView = false)
                 }
             }
         } else {
             saveWatchHistory(detail, episode, activeSource)
             showPlayerStatusPill("正在載入 ${activeSource.label} (${preferredIdx + 1}/${initialSources.size})…")
-            playerController.play(detail.site, activeSource)
+            playSourceWithDualEngine(detail.site, activeSource, resumeSec, forceWebView = false)
             showPlayerControls()
         }
     }
@@ -1879,10 +1780,135 @@ class VodBrowser : AppCompatActivity() {
             "正在載入 ${source.label} (${index + 1}/${currentPlaySources.size})…"
         }
         showPlayerStatusPill(statusMsg)
-        playerController.play(detail.site, source)
+        playSourceWithDualEngine(detail.site, source, currentResumeSec, forceWebView = false)
         if (!isAutoFallback) {
             showPlayerControls()
         }
+    }
+
+    /**
+     * 雙引擎起播調度：
+     * 1. 優先以純 HTTP 快速提取 6 大直連站串流 -> 直接交給原生 ExoPlayer 硬體解碼（免開 WebView）。
+     * 2. 其餘動態 JS 解密站點（tw.dramaq.io / aigm.tv）先以 WebView 劇院模式啟動並開啟背景嗅探；
+     *    一旦攔截到 .m3u8/.mp4 立刻切換為原生硬解並銷毀 WebView，若原生解碼異常則自動無縫退回 WebView 保底。
+     */
+    private fun playSourceWithDualEngine(
+        site: VodSite,
+        source: VodPlaySource,
+        resumeSec: Int,
+        forceWebView: Boolean,
+    ) {
+        streamExtractJob?.cancel()
+        currentActiveSource = source
+        currentResumeSec = resumeSec
+        currentNativeAttemptedWebFallback = forceWebView
+
+        if (forceWebView) {
+            startWebViewEngine(site, source, resumeSec, enableSniffing = false)
+            return
+        }
+
+        streamExtractJob = lifecycleScope.launch {
+            val extracted = try {
+                VodStreamExtractor.extractDirectStream(httpClient, site, source)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (screenMode != ScreenMode.PLAYER || currentActiveSource !== source) return@launch
+            if (extracted != null) {
+                startNativeEngine(extracted, resumeSec)
+            } else {
+                startWebViewEngine(site, source, resumeSec, enableSniffing = true)
+            }
+        }
+    }
+
+    private fun startNativeEngine(stream: VodExtractedStream, resumeSec: Int) {
+        playerController.sniffingEnabled = false
+        playerController.stopAndRelease()
+        isNativePlayerActive = true
+        binding.playerWebHost.visibility = View.GONE
+        binding.playerNativeHost.visibility = View.VISIBLE
+        binding.btnPlayerAspect.visibility = View.VISIBLE
+        updateWebModeButtonLabel()
+        updateAspectButtonLabel()
+        refreshCurrentPlayerHeader()
+        nativePlayerController.setPlaybackRate(SPEED_STEPS[speedIndex])
+        nativePlayerController.play(stream, resumePositionSec = resumeSec)
+    }
+
+    private fun startWebViewEngine(
+        site: VodSite,
+        source: VodPlaySource,
+        resumeSec: Int,
+        enableSniffing: Boolean,
+    ) {
+        nativePlayerController.stopAndRelease()
+        isNativePlayerActive = false
+        binding.playerNativeHost.visibility = View.GONE
+        binding.playerWebHost.visibility = View.VISIBLE
+        binding.btnPlayerAspect.visibility = View.GONE
+        playerController.sniffingEnabled = enableSniffing
+        updateWebModeButtonLabel()
+        refreshCurrentPlayerHeader()
+        playerController.setPlaybackRate(SPEED_STEPS[speedIndex])
+        playerController.play(site, source, resumePositionSec = resumeSec)
+    }
+
+    private fun promoteSniffedStreamToNative(stream: VodExtractedStream) {
+        if (screenMode != ScreenMode.PLAYER || isNativePlayerActive) return
+        if (currentNativeAttemptedWebFallback) return
+        showPlayerStatusPill("已切換至原生硬體解碼播放…", autoDismissMs = 2400L)
+        startNativeEngine(stream, currentResumeSec)
+    }
+
+    private fun handleNativePlaybackError(reason: String) {
+        if (screenMode != ScreenMode.PLAYER || !isNativePlayerActive) return
+        val detail = currentDetail
+        val source = currentActiveSource
+        if (!currentNativeAttemptedWebFallback && detail != null && source != null) {
+            currentNativeAttemptedWebFallback = true
+            showPlayerStatusPill("原生硬解切換為網頁模式保底播放…", autoDismissMs = 3000L)
+            startWebViewEngine(detail.site, source, currentResumeSec, enableSniffing = false)
+            return
+        }
+        handleSourceStalled(reason)
+    }
+
+    private fun toggleActivePlayPause() {
+        if (isNativePlayerActive) {
+            nativePlayerController.togglePlayPause { snap ->
+                showPlayerOsd(if (snap.isPaused) "已暫停" else "播放中", snap)
+                saveCurrentPlaybackProgress(snap)
+            }
+        } else {
+            playerController.togglePlayPause { snap ->
+                showPlayerOsd(if (snap.isPaused) "已暫停" else "播放中", snap)
+            }
+        }
+    }
+
+    private fun seekActivePlayerBy(deltaSeconds: Int, label: String) {
+        if (isNativePlayerActive) {
+            nativePlayerController.seekBy(deltaSeconds) { snap ->
+                showPlayerOsd(label, snap)
+                saveCurrentPlaybackProgress(snap)
+            }
+        } else {
+            playerController.seekBy(deltaSeconds) { snap ->
+                showPlayerOsd(label, snap)
+                saveCurrentPlaybackProgress(snap)
+            }
+        }
+    }
+
+    private fun refreshCurrentPlayerHeader() {
+        val detail = currentDetail ?: return
+        val episode = currentPlayingEpisode ?: return
+        val source = currentActiveSource ?: currentPlaySources.getOrNull(currentPlaySourceIndex) ?: return
+        updatePlayerHeader(detail, episode, source)
     }
 
     private fun handleSourceStalled(reason: String) {
@@ -1946,7 +1972,8 @@ class VodBrowser : AppCompatActivity() {
         } else {
             ""
         }
-        binding.tvPlayerSubtitle.text = "${detail.site.shortName} · ${source.label}$sourceCountHint"
+        val engineTag = if (isNativePlayerActive) "[硬解] " else "[網頁] "
+        binding.tvPlayerSubtitle.text = "$engineTag${detail.site.shortName} · ${source.label}$sourceCountHint"
     }
 
     private fun updatePrevNextButtons() {
@@ -1960,7 +1987,17 @@ class VodBrowser : AppCompatActivity() {
 
     private fun updateWebModeButtonLabel() {
         binding.btnPlayerWebMode.text = getString(
-            if (playerController.theaterMode) R.string.vod_mode_raw_web else R.string.vod_mode_theater
+            when {
+                isNativePlayerActive -> R.string.vod_mode_raw_web
+                playerController.theaterMode -> R.string.vod_mode_raw_web
+                else -> R.string.vod_mode_theater
+            }
+        )
+    }
+
+    private fun updateAspectButtonLabel() {
+        binding.btnPlayerAspect.text = getString(
+            if (nativePlayerController.isFillScreen) R.string.vod_aspect_fill else R.string.vod_aspect_fit
         )
     }
 
@@ -2095,14 +2132,84 @@ class VodBrowser : AppCompatActivity() {
         }
     }
 
+    private fun prefetchNextEpisodeIfAvailable() {
+        val detail = currentDetail ?: return
+        val episode = currentPlayingEpisode ?: return
+        val episodes = detail.sourceLines.getOrNull(selectedDetailLineIndex)?.episodes ?: return
+        val idx = episodes.indexOfFirst { it.playUrl == episode.playUrl }
+        if (idx !in 0 until episodes.lastIndex) return
+        val nextEp = episodes[idx + 1]
+        prefetchNextEpJob?.cancel()
+        prefetchNextEpJob = lifecycleScope.launch {
+            repository.prefetchNextEpisodeSources(detail.site, nextEp.playUrl)
+        }
+    }
+
+    private fun saveCurrentPlaybackProgress(snapshot: VodPlaybackSnapshot) {
+        val detail = currentDetail ?: return
+        val episode = currentPlayingEpisode ?: return
+        repository.updateWatchProgress(
+            detailUrl = detail.detailUrl,
+            playUrl = episode.playUrl,
+            positionSec = snapshot.currentSec,
+            durationSec = snapshot.durationSec,
+        )
+    }
+
+    private fun captureAndSaveCurrentProgress(onCaptured: (() -> Unit)? = null) {
+        if (screenMode != ScreenMode.PLAYER) {
+            onCaptured?.invoke()
+            return
+        }
+        val detail = currentDetail
+        val episode = currentPlayingEpisode
+        if (detail == null || episode == null) {
+            onCaptured?.invoke()
+            return
+        }
+        if (isNativePlayerActive) {
+            val snap = nativePlayerController.getSnapshot()
+            repository.updateWatchProgress(
+                detailUrl = detail.detailUrl,
+                playUrl = episode.playUrl,
+                positionSec = snap.currentSec,
+                durationSec = snap.durationSec,
+            )
+            onCaptured?.invoke()
+            return
+        }
+        playerController.queryPlaybackSnapshot { snap ->
+            repository.updateWatchProgress(
+                detailUrl = detail.detailUrl,
+                playUrl = episode.playUrl,
+                positionSec = snap.currentSec,
+                durationSec = snap.durationSec,
+            )
+            onCaptured?.invoke()
+        }
+    }
+
+    private fun formatDurationSec(sec: Int): String {
+        val s = sec.coerceAtLeast(0)
+        val h = s / 3600
+        val m = (s % 3600) / 60
+        val r = s % 60
+        return if (h > 0) "%d:%02d:%02d".format(h, m, r) else "%02d:%02d".format(m, r)
+    }
+
     private fun closePlayerAndReturnToDetail() {
+        captureAndSaveCurrentProgress()
         playSourcesJob?.cancel()
+        streamExtractJob?.cancel()
+        prefetchNextEpJob?.cancel()
         autoNextJob?.cancel()
         hideControlsJob?.cancel()
         hidePlayerStatusPill()
         hidePlayerOsd()
         closePlayerDrawers()
+        nativePlayerController.stopAndRelease()
         playerController.stopAndRelease()
+        isNativePlayerActive = false
         switchScreen(ScreenMode.DETAIL)
         renderDetailEpisodes(autoSelectHistoryRange = true)
         if (isTvUi) {
@@ -2229,35 +2336,37 @@ class VodBrowser : AppCompatActivity() {
                     }
 
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                        playerController.togglePlayPause { snap ->
-                            showPlayerOsd(if (snap.isPaused) "已暫停" else "播放中", snap)
-                        }
+                        toggleActivePlayPause()
+                        return true
+                    }
+
+                    KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                        stepEpisode(+1)
+                        return true
+                    }
+
+                    KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+                        stepEpisode(-1)
                         return true
                     }
 
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                         if (overlaysHidden) {
-                            playerController.togglePlayPause { snap ->
-                                showPlayerOsd(if (snap.isPaused) "已暫停" else "播放中", snap)
-                            }
+                            toggleActivePlayPause()
                             return true
                         }
                     }
 
                     KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> {
                         if (overlaysHidden) {
-                            playerController.seekBy(-10) { snap ->
-                                showPlayerOsd("倒退 10 秒", snap)
-                            }
+                            seekActivePlayerBy(-10, "倒退 10 秒")
                             return true
                         }
                     }
 
                     KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
                         if (overlaysHidden) {
-                            playerController.seekBy(+10) { snap ->
-                                showPlayerOsd("快轉 10 秒", snap)
-                            }
+                            seekActivePlayerBy(+10, "快轉 10 秒")
                             return true
                         }
                     }
@@ -2388,12 +2497,15 @@ class VodBrowser : AppCompatActivity() {
     }
 
     override fun onPause() {
+        captureAndSaveCurrentProgress()
+        nativePlayerController.onPause()
         playerController.onPause()
         super.onPause()
     }
 
     override fun onResume() {
         super.onResume()
+        nativePlayerController.onResume()
         playerController.onResume()
         SystemUiUtils.hideSystemBars(window)
         updateController.onResume()
@@ -2406,21 +2518,42 @@ class VodBrowser : AppCompatActivity() {
         }
     }
 
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (!::imageLoader.isInitialized) return
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> {
+                imageLoader.clearMemoryOnly()
+                repository.clearMemoryCache()
+            }
+
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+                imageLoader.trimMemory()
+            }
+        }
+    }
+
     override fun onDestroy() {
         catalogJob?.cancel()
         loadMoreJob?.cancel()
         detailJob?.cancel()
         playSourcesJob?.cancel()
+        streamExtractJob?.cancel()
+        prefetchNextEpJob?.cancel()
         autoNextJob?.cancel()
         hideControlsJob?.cancel()
         statusPillHideJob?.cancel()
         osdHideJob?.cancel()
         backgroundWarmupJob?.cancel()
-        healthProbeJob?.cancel()
         splashDismissJob?.cancel()
         dismissManagedDialog()
+        settingsController.onDestroy()
         repository.healthMonitor.flushToDisk()
         updateController.onDestroy()
+        nativePlayerController.shutdown()
         playerController.stopAndRelease()
         httpClient.shutdown()
         super.onDestroy()

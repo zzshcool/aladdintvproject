@@ -1,16 +1,12 @@
 [versions]
 kotlin = "2.0.21"
-# SDK 34 build: newer Core versions require newer SDK/AGP; retain the validated API 21 stack.
+# SDK 34 build: retain the validated API 21 stack for X96 TV Box compatibility.
 #noinspection GradleDependency
 coreKtx = "1.13.1"
-junit = "4.13.2"
 # Retain API 21 support: Lifecycle 2.10+ requires API 23.
 #noinspection GradleDependency
 lifecycleRuntimeKtx = "2.8.6"
 okhttp = "4.12.0"
-gson = "2.11.0"
-
-# SDK 34 / API 21 playback stack; update together with the build-tool/device migration.
 #noinspection GradleDependency
 appcompat = "1.7.0"
 #noinspection GradleDependency
@@ -19,7 +15,7 @@ constraintlayout = "2.1.4"
 #noinspection GradleDependency
 recyclerview = "1.3.2"
 coroutines = "1.8.1"
-# Media3 1.9+ requires API 23; keep the tested decoder behavior for API 21 boxes.
+# Media3 1.9+ requires API 23; retain 1.4.1 for API 21 X96 TV Box compatibility.
 #noinspection GradleDependency
 media3 = "1.4.1"
 
@@ -33,21 +29,8 @@ androidx-media3-exoplayer-hls = { group = "androidx.media3", name = "media3-exop
 androidx-media3-datasource-okhttp = { group = "androidx.media3", name = "media3-datasource-okhttp", version.ref = "media3" }
 androidx-media3-ui = { group = "androidx.media3", name = "media3-ui", version.ref = "media3" }
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
-junit = { group = "junit", name = "junit", version.ref = "junit" }
 androidx-lifecycle-runtime-ktx = { group = "androidx.lifecycle", name = "lifecycle-runtime-ktx", version.ref = "lifecycleRuntimeKtx" }
-androidx-lifecycle-viewmodel-compose = { group = "androidx.lifecycle", name = "lifecycle-viewmodel-compose", version.ref = "lifecycleRuntimeKtx" }
-androidx-ui = { group = "androidx.compose.ui", name = "ui" }
-androidx-ui-graphics = { group = "androidx.compose.ui", name = "ui-graphics" }
-androidx-ui-tooling = { group = "androidx.compose.ui", name = "ui-tooling" }
-androidx-ui-tooling-preview = { group = "androidx.compose.ui", name = "ui-tooling-preview" }
-androidx-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-test-manifest" }
-androidx-ui-test-junit4 = { group = "androidx.compose.ui", name = "ui-test-junit4" }
-androidx-material3 = { group = "androidx.compose.material3", name = "material3" }
-androidx-material-icons-extended = { group = "androidx.compose.material", name = "material-icons-extended" }
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
-okhttp-logging = { group = "com.squareup.okhttp3", name = "logging-interceptor", version.ref = "okhttp" }
-gson = { group = "com.google.code.gson", name = "gson", version.ref = "gson" }
 
 [plugins]
 kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
-kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }

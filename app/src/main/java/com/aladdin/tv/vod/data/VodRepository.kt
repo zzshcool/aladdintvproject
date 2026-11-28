@@ -55,10 +55,17 @@ class VodRepository(
         val cachedAtMs: Long,
     )
 
+    private data class CachedPlaySources(
+        val sources: List<VodPlaySource>,
+        val cachedAtMs: Long,
+    )
+
     val healthMonitor = VodSiteHealthMonitor(context)
 
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val catalogMemoryCache = ConcurrentHashMap<String, MemoryCatalogEntry>()
+    private val dynamicPlaySourceCache = ConcurrentHashMap<String, CachedPlaySources>()
+    private val dynamicSourceTtlMs = TimeUnit.MINUTES.toMillis(15)
     private val historyKey = "watch_history_v1"
     private val favoritesKey = "favorites_v1"
     private val searchHistoryKey = "search_history_v1"
@@ -70,6 +77,7 @@ class VodRepository(
 
     fun clearMemoryCache() {
         catalogMemoryCache.clear()
+        dynamicPlaySourceCache.clear()
     }
 
     /**
@@ -464,7 +472,13 @@ class VodRepository(
 
     suspend fun loadDynamicPlaySources(site: VodSite, playUrl: String): List<VodPlaySource> =
         withContext(Dispatchers.IO) {
-            when (site) {
+            val cacheKey = "${site.id}|$playUrl"
+            dynamicPlaySourceCache[cacheKey]?.let { cached ->
+                if (System.currentTimeMillis() - cached.cachedAtMs < dynamicSourceTtlMs && cached.sources.isNotEmpty()) {
+                    return@withContext cached.sources
+                }
+            }
+            val loaded = when (site) {
                 VodSite.DRAMAQ_XYZ -> {
                     val apiUrl = VodSiteParser.dramaqXyzPlaysApiUrl(playUrl) ?: return@withContext emptyList()
                     val json = runCatching { httpClient.fetchHtml(apiUrl, forceRefresh = true) }.getOrNull()
@@ -481,7 +495,25 @@ class VodRepository(
 
                 else -> emptyList()
             }
+            if (loaded.isNotEmpty()) {
+                if (dynamicPlaySourceCache.size >= 24) {
+                    dynamicPlaySourceCache.entries.minByOrNull { it.value.cachedAtMs }?.key?.let {
+                        dynamicPlaySourceCache.remove(it)
+                    }
+                }
+                dynamicPlaySourceCache[cacheKey] = CachedPlaySources(loaded, System.currentTimeMillis())
+            }
+            loaded
         }
+
+    /**
+     * 播放目前集數成功後，背景預先解析下一集動態片源，讓自動連播或手動切下一集秒速起播。
+     */
+    suspend fun prefetchNextEpisodeSources(site: VodSite, nextPlayUrl: String) {
+        if (site != VodSite.DRAMAQ_XYZ && site != VodSite.DRAMASQ_IO) return
+        if (!healthMonitor.isDeviceOnline()) return
+        runCatching { loadDynamicPlaySources(site, nextPlayUrl) }
+    }
 
     // ==================== 我的收藏 ====================
 
@@ -552,7 +584,7 @@ class VodRepository(
         prefs.edit().putString(favoritesKey, array.toString()).apply()
     }
 
-    // ==================== 觀看紀錄 ====================
+    // ==================== 觀看紀錄與續播進度 ====================
 
     fun getWatchHistory(): List<VodWatchHistoryItem> {
         val raw = prefs.getString(historyKey, null) ?: return emptyList()
@@ -574,6 +606,8 @@ class VodRepository(
                     sourceName = obj.optString("sourceName", ""),
                     cookieSid = obj.optString("cookieSid", ""),
                     updatedAt = obj.optLong("updatedAt", 0L),
+                    positionSec = obj.optInt("positionSec", 0).coerceAtLeast(0),
+                    durationSec = obj.optInt("durationSec", 0).coerceAtLeast(0),
                 )
             )
         }
@@ -581,13 +615,42 @@ class VodRepository(
     }
 
     fun recordWatchHistory(entry: VodWatchHistoryItem) {
-        val current = getWatchHistory()
+        val existingList = getWatchHistory()
+        val prevSameEp = existingList.firstOrNull {
+            it.detailUrl == entry.detailUrl && it.playUrl == entry.playUrl
+        }
+        val merged = if (entry.positionSec == 0 && prevSameEp != null && prevSameEp.positionSec > 0) {
+            entry.copy(positionSec = prevSameEp.positionSec, durationSec = prevSameEp.durationSec)
+        } else {
+            entry
+        }
+        val current = existingList
             .filterNot { it.detailUrl == entry.detailUrl }
             .toMutableList()
-        current.add(0, entry)
-        val trimmed = current.take(maxHistoryCount)
+        current.add(0, merged)
+        saveWatchHistoryList(current.take(maxHistoryCount))
+    }
+
+    fun updateWatchProgress(detailUrl: String, playUrl: String, positionSec: Int, durationSec: Int) {
+        if (detailUrl.isBlank() || playUrl.isBlank() || positionSec < 5) return
+        val list = getWatchHistory().toMutableList()
+        val idx = list.indexOfFirst { it.detailUrl == detailUrl && it.playUrl == playUrl }
+        if (idx < 0) return
+        // 接近片尾（剩餘 <= 15 秒）視為本集已播畢，歸零避免下次重複續播片尾
+        val effectivePos = if (durationSec > 60 && positionSec >= durationSec - 15) 0 else positionSec
+        val old = list[idx]
+        if (old.positionSec == effectivePos && old.durationSec == durationSec) return
+        list[idx] = old.copy(
+            positionSec = effectivePos,
+            durationSec = durationSec.coerceAtLeast(old.durationSec),
+            updatedAt = System.currentTimeMillis(),
+        )
+        saveWatchHistoryList(list)
+    }
+
+    private fun saveWatchHistoryList(list: List<VodWatchHistoryItem>) {
         val array = JSONArray()
-        for (item in trimmed) {
+        for (item in list) {
             array.put(
                 JSONObject().apply {
                     put("siteId", item.siteId)
@@ -599,6 +662,8 @@ class VodRepository(
                     put("sourceName", item.sourceName)
                     put("cookieSid", item.cookieSid)
                     put("updatedAt", item.updatedAt)
+                    put("positionSec", item.positionSec)
+                    put("durationSec", item.durationSec)
                 }
             )
         }
@@ -611,6 +676,150 @@ class VodRepository(
 
     fun findHistoryForShow(detailUrl: String): VodWatchHistoryItem? =
         getWatchHistory().firstOrNull { it.detailUrl == detailUrl }
+
+    // ==================== 收藏與紀錄 JSON 備份／還原（跨手機與電視盒同步） ====================
+
+    fun exportUserDataJson(): String {
+        val root = JSONObject()
+        root.put("format", "aladdin_vod_backup")
+        root.put("version", 1)
+        root.put("exportedAt", System.currentTimeMillis())
+
+        val favArr = JSONArray()
+        for (f in getFavorites()) {
+            favArr.put(
+                JSONObject().apply {
+                    put("siteId", f.siteId)
+                    put("showTitle", f.showTitle)
+                    put("detailUrl", f.detailUrl)
+                    put("posterUrl", f.posterUrl)
+                    put("remark", f.remark)
+                    put("savedAt", f.savedAt)
+                }
+            )
+        }
+        root.put("favorites", favArr)
+
+        val histArr = JSONArray()
+        for (h in getWatchHistory()) {
+            histArr.put(
+                JSONObject().apply {
+                    put("siteId", h.siteId)
+                    put("showTitle", h.showTitle)
+                    put("detailUrl", h.detailUrl)
+                    put("posterUrl", h.posterUrl)
+                    put("episodeTitle", h.episodeTitle)
+                    put("playUrl", h.playUrl)
+                    put("sourceName", h.sourceName)
+                    put("cookieSid", h.cookieSid)
+                    put("updatedAt", h.updatedAt)
+                    put("positionSec", h.positionSec)
+                    put("durationSec", h.durationSec)
+                }
+            )
+        }
+        root.put("watchHistory", histArr)
+
+        val searchArr = JSONArray()
+        getSearchHistory().forEach { searchArr.put(it) }
+        root.put("searchHistory", searchArr)
+        return root.toString(2)
+    }
+
+    /**
+     * 合併匯入備份 JSON，回傳 (匯入/合併後收藏數, 觀看紀錄數)；格式錯誤回傳 null。
+     */
+    fun importUserDataJson(rawJson: String): Pair<Int, Int>? {
+        val root = runCatching { JSONObject(rawJson.trim()) }.getOrNull() ?: return null
+        if (root.optString("format", "") != "aladdin_vod_backup") return null
+
+        val mergedFavs = LinkedHashMap<String, VodFavoriteItem>()
+        getFavorites().forEach { mergedFavs[it.detailUrl] = it }
+        val favArr = root.optJSONArray("favorites")
+        if (favArr != null) {
+            for (i in 0 until favArr.length()) {
+                val obj = favArr.optJSONObject(i) ?: continue
+                val detailUrl = obj.optString("detailUrl", "").trim()
+                val title = obj.optString("showTitle", "").trim()
+                val siteId = obj.optString("siteId", "").trim()
+                if (detailUrl.isEmpty() || title.isEmpty() || VodSite.fromId(siteId) == null) continue
+                val incoming = VodFavoriteItem(
+                    siteId = siteId,
+                    showTitle = title,
+                    detailUrl = detailUrl,
+                    posterUrl = obj.optString("posterUrl", ""),
+                    remark = obj.optString("remark", ""),
+                    savedAt = obj.optLong("savedAt", System.currentTimeMillis()),
+                )
+                val existing = mergedFavs[detailUrl]
+                if (existing == null || incoming.savedAt > existing.savedAt) {
+                    mergedFavs[detailUrl] = incoming
+                }
+            }
+        }
+        val finalFavs = mergedFavs.values.sortedByDescending { it.savedAt }.take(maxFavoritesCount)
+        val outFavArr = JSONArray()
+        for (item in finalFavs) {
+            outFavArr.put(
+                JSONObject().apply {
+                    put("siteId", item.siteId)
+                    put("showTitle", item.showTitle)
+                    put("detailUrl", item.detailUrl)
+                    put("posterUrl", item.posterUrl)
+                    put("remark", item.remark)
+                    put("savedAt", item.savedAt)
+                }
+            )
+        }
+        prefs.edit().putString(favoritesKey, outFavArr.toString()).apply()
+
+        val mergedHist = LinkedHashMap<String, VodWatchHistoryItem>()
+        getWatchHistory().forEach { mergedHist[it.detailUrl] = it }
+        val histArr = root.optJSONArray("watchHistory")
+        if (histArr != null) {
+            for (i in 0 until histArr.length()) {
+                val obj = histArr.optJSONObject(i) ?: continue
+                val detailUrl = obj.optString("detailUrl", "").trim()
+                val playUrl = obj.optString("playUrl", "").trim()
+                val siteId = obj.optString("siteId", "").trim()
+                if (detailUrl.isEmpty() || playUrl.isEmpty() || VodSite.fromId(siteId) == null) continue
+                val incoming = VodWatchHistoryItem(
+                    siteId = siteId,
+                    showTitle = obj.optString("showTitle", ""),
+                    detailUrl = detailUrl,
+                    posterUrl = obj.optString("posterUrl", ""),
+                    episodeTitle = obj.optString("episodeTitle", ""),
+                    playUrl = playUrl,
+                    sourceName = obj.optString("sourceName", ""),
+                    cookieSid = obj.optString("cookieSid", ""),
+                    updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
+                    positionSec = obj.optInt("positionSec", 0).coerceAtLeast(0),
+                    durationSec = obj.optInt("durationSec", 0).coerceAtLeast(0),
+                )
+                val existing = mergedHist[detailUrl]
+                if (existing == null || incoming.updatedAt > existing.updatedAt) {
+                    mergedHist[detailUrl] = incoming
+                }
+            }
+        }
+        val finalHist = mergedHist.values.sortedByDescending { it.updatedAt }.take(maxHistoryCount)
+        saveWatchHistoryList(finalHist)
+
+        val searchArr = root.optJSONArray("searchHistory")
+        if (searchArr != null) {
+            val mergedSearch = LinkedHashSet<String>()
+            getSearchHistory().forEach { mergedSearch.add(it) }
+            for (i in 0 until searchArr.length()) {
+                val kw = searchArr.optString(i, "").trim()
+                if (kw.isNotEmpty()) mergedSearch.add(kw)
+            }
+            val outSearch = JSONArray()
+            mergedSearch.take(maxSearchHistoryCount).forEach { outSearch.put(it) }
+            prefs.edit().putString(searchHistoryKey, outSearch.toString()).apply()
+        }
+
+        return finalFavs.size to finalHist.size
+    }
 
     // ==================== 搜尋紀錄（減少 TV 遙控器重複打字） ====================
 
@@ -814,7 +1023,7 @@ class VodRepository(
         } else if (item.remark.isNotBlank()) {
             score += 2
         }
-        // 優先讓連線與起播最穩定的站點當主入口
+        // 基準站點穩定權重
         score += when (item.site) {
             VodSite.TW_DRAMAQ -> 6
             VodSite.DRAMASQ_NET -> 5
@@ -824,6 +1033,19 @@ class VodRepository(
             VodSite.DRAMASQ_TR -> 3
             VodSite.DRAMAQ_XYZ -> 2
             VodSite.CHINAQ_NET -> 2
+        }
+        // 動態結合實測延遲與健康狀態，讓目前網路環境下最快且正常的站點自動浮升為主入口
+        val health = healthMonitor.getRecord(item.site)
+        score += when (health.status) {
+            VodSiteHealthStatus.HEALTHY -> when {
+                health.latencyMs in 1..400 -> 4
+                health.latencyMs in 401..900 -> 2
+                health.latencyMs > 1800 -> -2
+                else -> 0
+            }
+
+            VodSiteHealthStatus.UNKNOWN -> 0
+            else -> -8
         }
         return score
     }

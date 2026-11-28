@@ -186,7 +186,16 @@ data class VodWatchHistoryItem(
     val sourceName: String,
     val cookieSid: String,
     val updatedAt: Long,
-)
+    val positionSec: Int = 0,
+    val durationSec: Int = 0,
+) {
+    val progressPercent: Int
+        get() = if (durationSec > 0 && positionSec > 0) {
+            ((positionSec * 100L) / durationSec).toInt().coerceIn(0, 100)
+        } else {
+            0
+        }
+}
 
 data class VodFavoriteItem(
     val siteId: String,

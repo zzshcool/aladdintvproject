@@ -198,8 +198,19 @@ class VodImageLoader(
             }
     }
 
+    fun diskCacheSizeBytes(): Long = runCatching {
+        diskFolder.listFiles()
+            ?.filter { it.isFile && !it.name.endsWith(".tmp") }
+            ?.sumOf { it.length() }
+            ?: 0L
+    }.getOrDefault(0L)
+
     fun trimMemory() {
         memoryCache.trimToSize(memoryCache.maxSize() / 3)
+    }
+
+    fun clearMemoryOnly() {
+        memoryCache.evictAll()
     }
 
     fun clear() {

@@ -223,6 +223,13 @@ class VodHttpClient(
             }
     }
 
+    fun cacheSizeBytes(): Long = runCatching {
+        htmlCacheFolder.listFiles()
+            ?.filter { it.isFile }
+            ?.sumOf { it.length() }
+            ?: 0L
+    }.getOrDefault(0L)
+
     fun clearCache() {
         htmlCacheFolder.listFiles()?.forEach { it.delete() }
     }
