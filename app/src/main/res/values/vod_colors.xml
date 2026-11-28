@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 淺色模式 VOD 配色 -->
+    <color name="vod_bg">#F3F5FA</color>
+    <color name="vod_surface">#FFFFFF</color>
+    <color name="vod_card_bg">#FFFFFF</color>
+    <color name="vod_card_border">#DCE2EE</color>
+    <color name="vod_card_focused">#EBF1FC</color>
+    <color name="vod_chip_bg">#E6ECF6</color>
+    <color name="vod_chip_border">#CFD8E8</color>
+    <color name="vod_chip_focused">#D8E2F4</color>
+    <color name="vod_nav_focused">#E5ECF8</color>
+    <color name="vod_divider">#DCE2EE</color>
+    <color name="vod_divider_subtle">#E4E9F3</color>
+    <color name="vod_accent">#D48E15</color>
+    <color name="vod_on_accent">#FFFFFF</color>
+    <color name="vod_text_primary">#141923</color>
+    <color name="vod_text_card">#1A202C</color>
+    <color name="vod_text_secondary">#556075</color>
+    <color name="vod_text_muted">#6D788E</color>
+    <color name="vod_text_chip">#243044</color>
+    <color name="vod_poster_placeholder_start">#E6EBF4</color>
+    <color name="vod_poster_placeholder_end">#D6DFEC</color>
+    <color name="vod_input_bg">#FFFFFF</color>
+    <color name="vod_input_border">#C7D2E4</color>
+</resources>

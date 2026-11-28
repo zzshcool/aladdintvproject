@@ -1,0 +1,377 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/vodRoot" android:layout_width="match_parent" android:layout_height="match_parent" android:background="@color/vod_bg">
+
+    <!-- ==================== 1. 首頁瀏覽畫面（雙 UI：TV Box 左側導覽+年份 / 手機底部導覽） ==================== -->
+    <LinearLayout android:id="@+id/browseContainer" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical">
+
+        <LinearLayout android:id="@+id/browseBodyRow" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:baselineAligned="false" android:orientation="horizontal">
+
+            <!-- TV Box 專用左側深色導覽欄 + 2 欄快速年份直選 -->
+            <LinearLayout android:id="@+id/navRail" android:layout_width="148dp" android:layout_height="match_parent" android:background="@color/vod_surface" android:orientation="vertical" android:paddingHorizontal="8dp" android:paddingTop="10dp" android:paddingBottom="8dp">
+
+                <TextView android:id="@+id/tvAppTitle" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingHorizontal="6dp" android:text="@string/vod_app_header" android:textColor="@color/vod_accent" android:textSize="16sp" android:textStyle="bold" />
+
+                <TextView android:id="@+id/tvAppSubtitle" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingHorizontal="6dp" android:paddingTop="1dp" android:paddingBottom="6dp" android:text="@string/vod_tv_subtitle" android:textColor="@color/vod_text_muted" android:textSize="11sp" />
+
+                <View android:layout_width="match_parent" android:layout_height="1dp" android:layout_marginBottom="6dp" android:background="@color/vod_divider_subtle" />
+
+                <androidx.recyclerview.widget.RecyclerView android:id="@+id/rvNavRail" android:layout_width="match_parent" android:layout_height="wrap_content" android:clipToPadding="false" android:overScrollMode="never" />
+
+                <View android:layout_width="match_parent" android:layout_height="1dp" android:layout_marginTop="4dp" android:layout_marginBottom="4dp" android:background="@color/vod_divider_subtle" />
+
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingHorizontal="6dp" android:paddingBottom="2dp" android:text="@string/vod_year_section_label" android:textColor="@color/vod_text_muted" android:textSize="11sp" android:textStyle="bold" />
+
+                <androidx.recyclerview.widget.RecyclerView android:id="@+id/rvYearRail" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:clipToPadding="false" android:overScrollMode="never" />
+            </LinearLayout>
+
+            <!-- 左側分隔線（僅 TV 模式顯示） -->
+            <View android:id="@+id/navRailDivider" android:layout_width="1dp" android:layout_height="match_parent" android:background="@color/vod_divider" />
+
+            <!-- 主內容區 -->
+            <LinearLayout android:id="@+id/browseContentPane" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:orientation="vertical" android:paddingHorizontal="12dp" android:paddingTop="8dp" android:paddingBottom="4dp">
+
+                <!-- 頂部簡潔列（無 inline EditText，整合單一「設定」入口） -->
+                <LinearLayout android:id="@+id/browseTopBar" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:minHeight="38dp" android:orientation="horizontal" android:paddingBottom="4dp">
+
+                    <TextView android:id="@+id/tvPhoneBrand" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginEnd="8dp" android:text="@string/vod_app_header" android:textColor="@color/vod_accent" android:textSize="16sp" android:textStyle="bold" android:visibility="gone" />
+
+                    <TextView android:id="@+id/tvBrowseHeading" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:textColor="@color/vod_text_primary" android:textSize="16sp" android:textStyle="bold" />
+
+                    <TextView android:id="@+id/tvBrowseStatus" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginHorizontal="8dp" android:ellipsize="end" android:maxLines="1" android:textColor="@color/vod_text_secondary" android:textSize="12sp" />
+
+                    <TextView android:id="@+id/btnSearchClear" android:layout_width="wrap_content" android:layout_height="30dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="10dp" android:text="@string/vod_clear" android:textColor="@color/vod_text_chip" android:textSize="12sp" android:visibility="gone" />
+
+                    <TextView android:id="@+id/btnClearHistory" android:layout_width="wrap_content" android:layout_height="30dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="10dp" android:text="@string/vod_clear_history" android:textColor="#DC2626" android:textSize="12sp" android:visibility="gone" />
+
+                    <TextView android:id="@+id/btnSearchOpen" android:layout_width="wrap_content" android:layout_height="30dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="10dp" android:text="@string/vod_search_btn" android:textColor="@color/vod_accent" android:textSize="12sp" android:textStyle="bold" />
+
+                    <TextView android:id="@+id/btnRefresh" android:layout_width="wrap_content" android:layout_height="30dp" android:background="@drawable/bg_vod_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="10dp" android:text="@string/vod_refresh" android:textColor="@color/vod_text_chip" android:textSize="12sp" />
+
+                    <TextView android:id="@+id/btnSettings" android:layout_width="wrap_content" android:layout_height="30dp" android:layout_marginStart="6dp" android:background="@drawable/bg_vod_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="12dp" android:text="@string/vod_settings_btn" android:textColor="@color/vod_text_chip" android:textSize="12sp" android:textStyle="bold" />
+                </LinearLayout>
+
+                <!-- 地區／子分類、手機年份按鈕與動態來源篩選區 -->
+                <LinearLayout android:id="@+id/filterBarRow" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal" android:paddingVertical="4dp">
+
+                    <LinearLayout android:id="@+id/subCategoryGroup" android:layout_width="wrap_content" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
+
+                        <androidx.recyclerview.widget.RecyclerView android:id="@+id/rvSubCategories" android:layout_width="wrap_content" android:layout_height="wrap_content" android:clipToPadding="false" android:overScrollMode="never" />
+
+                        <TextView android:id="@+id/btnYearFilter" android:layout_width="wrap_content" android:layout_height="30dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="10dp" android:text="@string/vod_year_all" android:textColor="@color/vod_text_chip" android:textSize="12sp" android:textStyle="bold" />
+
+                        <View android:id="@+id/filterBarDivider" android:layout_width="1dp" android:layout_height="18dp" android:layout_marginEnd="6dp" android:background="@color/vod_divider" />
+                    </LinearLayout>
+
+                    <androidx.recyclerview.widget.RecyclerView android:id="@+id/rvSites" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:clipToPadding="false" android:overScrollMode="never" />
+                </LinearLayout>
+
+                <!-- 主海報網格與狀態層 -->
+                <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+
+                    <androidx.recyclerview.widget.RecyclerView android:id="@+id/rvCatalog" android:layout_width="match_parent" android:layout_height="match_parent" android:clipToPadding="false" android:paddingTop="4dp" android:paddingBottom="16dp" />
+
+                    <!-- 僅捲動到底部時顯示的載入更多膠囊 -->
+                    <TextView android:id="@+id/btnLoadMore" android:layout_width="wrap_content" android:layout_height="32dp" android:layout_gravity="bottom|center_horizontal" android:layout_marginBottom="6dp" android:background="@drawable/bg_vod_status_pill" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="18dp" android:text="@string/vod_load_more" android:textColor="#E5A93C" android:textSize="12sp" android:textStyle="bold" android:visibility="gone" />
+
+                    <!-- 載入中 / 空態 / 錯誤提示 -->
+                    <LinearLayout android:id="@+id/browseStateOverlay" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="center" android:gravity="center" android:orientation="vertical" android:padding="20dp" android:visibility="gone">
+
+                        <ProgressBar android:id="@+id/browseProgress" android:layout_width="34dp" android:layout_height="34dp" android:indeterminate="true" />
+
+                        <TextView android:id="@+id/tvBrowseEmpty" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:gravity="center" android:textColor="@color/vod_text_secondary" android:textSize="14sp" />
+
+                        <TextView android:id="@+id/btnBrowseRetry" android:layout_width="wrap_content" android:layout_height="34dp" android:layout_marginTop="12dp" android:background="@drawable/bg_vod_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="18dp" android:text="@string/vod_retry" android:textColor="@color/vod_text_primary" android:textSize="13sp" android:visibility="gone" />
+                    </LinearLayout>
+                </FrameLayout>
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- 手機模式專用底部導覽欄（TV 模式自動隱藏） -->
+        <LinearLayout android:id="@+id/phoneBottomNav" android:layout_width="match_parent" android:layout_height="52dp" android:background="@color/vod_surface" android:gravity="center_vertical" android:orientation="horizontal" android:paddingHorizontal="6dp" android:paddingVertical="6dp" android:visibility="gone">
+
+            <TextView android:id="@+id/tabPhoneDrama" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginHorizontal="3dp" android:layout_weight="1" android:background="@drawable/bg_vod_nav_item" android:clickable="true" android:focusable="true" android:gravity="center" android:text="@string/vod_nav_drama" android:textColor="@color/vod_text_chip" android:textSize="13sp" android:textStyle="bold" />
+
+            <TextView android:id="@+id/tabPhoneVariety" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginHorizontal="3dp" android:layout_weight="1" android:background="@drawable/bg_vod_nav_item" android:clickable="true" android:focusable="true" android:gravity="center" android:text="@string/vod_nav_variety" android:textColor="@color/vod_text_chip" android:textSize="13sp" android:textStyle="bold" />
+
+            <TextView android:id="@+id/tabPhoneAnime" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginHorizontal="3dp" android:layout_weight="1" android:background="@drawable/bg_vod_nav_item" android:clickable="true" android:focusable="true" android:gravity="center" android:text="@string/vod_nav_anime" android:textColor="@color/vod_text_chip" android:textSize="13sp" android:textStyle="bold" />
+
+            <TextView android:id="@+id/tabPhoneFav" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginHorizontal="3dp" android:layout_weight="1" android:background="@drawable/bg_vod_nav_item" android:clickable="true" android:focusable="true" android:gravity="center" android:text="@string/vod_nav_fav_short" android:textColor="@color/vod_text_chip" android:textSize="13sp" android:textStyle="bold" />
+
+            <TextView android:id="@+id/tabPhoneHist" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginHorizontal="3dp" android:layout_weight="1" android:background="@drawable/bg_vod_nav_item" android:clickable="true" android:focusable="true" android:gravity="center" android:text="@string/vod_nav_hist_short" android:textColor="@color/vod_text_chip" android:textSize="13sp" android:textStyle="bold" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- ==================== 2. 作品詳情與選集畫面 ==================== -->
+    <LinearLayout android:id="@+id/detailContainer" android:layout_width="match_parent" android:layout_height="match_parent" android:background="@color/vod_bg" android:orientation="vertical" android:paddingHorizontal="16dp" android:paddingTop="10dp" android:paddingBottom="10dp" android:visibility="gone">
+
+        <!-- 詳情頂部列 -->
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal" android:paddingBottom="10dp">
+
+            <TextView android:id="@+id/btnDetailBack" android:layout_width="wrap_content" android:layout_height="34dp" android:background="@drawable/bg_vod_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="14dp" android:text="@string/vod_back" android:textColor="@color/vod_text_primary" android:textSize="13sp" />
+
+            <TextView android:id="@+id/tvDetailTitle" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginHorizontal="12dp" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:textColor="@color/vod_text_primary" android:textSize="18sp" android:textStyle="bold" />
+
+            <TextView android:id="@+id/tvDetailSiteBadge" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginEnd="8dp" android:background="@drawable/bg_vod_badge" android:paddingHorizontal="8dp" android:paddingVertical="4dp" android:textColor="#E5A93C" android:textSize="12sp" android:textStyle="bold" />
+
+            <TextView android:id="@+id/btnDetailFavorite" android:layout_width="wrap_content" android:layout_height="34dp" android:layout_marginEnd="8dp" android:background="@drawable/bg_vod_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="12dp" android:text="@string/vod_favorite_add" android:textColor="@color/vod_text_primary" android:textSize="12sp" android:textStyle="bold" />
+
+            <TextView android:id="@+id/btnDetailCrossSite" android:layout_width="wrap_content" android:layout_height="34dp" android:layout_marginEnd="8dp" android:background="@drawable/bg_vod_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="12dp" android:text="@string/vod_cross_site_search" android:textColor="@color/vod_text_primary" android:textSize="12sp" />
+
+            <TextView android:id="@+id/btnDetailRefresh" android:layout_width="wrap_content" android:layout_height="34dp" android:background="@drawable/bg_vod_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="12dp" android:text="@string/vod_refresh" android:textColor="@color/vod_text_primary" android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- 詳情主體：左資訊 + 右線路與集數 -->
+        <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+
+            <LinearLayout android:id="@+id/detailContentSplit" android:layout_width="match_parent" android:layout_height="match_parent" android:baselineAligned="false" android:orientation="horizontal">
+
+                <!-- 左欄／直屏頂部：圓角海報、續看/播放主按鈕、簡介 -->
+                <LinearLayout android:id="@+id/detailLeftPane" android:layout_width="210dp" android:layout_height="match_parent" android:layout_marginEnd="16dp" android:orientation="vertical">
+
+                    <FrameLayout android:id="@+id/detailPosterFrame" android:layout_width="132dp" android:layout_height="190dp" android:layout_gravity="center_horizontal" android:background="@drawable/bg_vod_poster_placeholder">
+
+                        <ImageView android:id="@+id/ivDetailPoster" android:layout_width="match_parent" android:layout_height="match_parent" android:contentDescription="@string/vod_poster_desc" android:scaleType="centerCrop" />
+
+                        <View android:layout_width="match_parent" android:layout_height="44dp" android:layout_gravity="bottom" android:background="@drawable/bg_vod_poster_scrim" />
+
+                        <TextView android:id="@+id/tvDetailRemark" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="bottom|end" android:layout_margin="6dp" android:textColor="#FFFFFF" android:textSize="11sp" android:textStyle="bold" />
+                    </FrameLayout>
+
+                    <LinearLayout android:id="@+id/detailMetaColumn" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="vertical">
+
+                        <TextView android:id="@+id/btnDetailQuickPlay" android:layout_width="match_parent" android:layout_height="38dp" android:layout_marginTop="10dp" android:background="@drawable/bg_vod_chip" android:clickable="true" android:ellipsize="end" android:focusable="true" android:gravity="center" android:maxLines="1" android:paddingHorizontal="10dp" android:text="@string/vod_play_now" android:textColor="@color/vod_on_accent" android:textSize="13sp" android:textStyle="bold" />
+
+                        <ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_marginTop="8dp" android:layout_weight="1">
+
+                            <TextView android:id="@+id/tvDetailSynopsis" android:layout_width="match_parent" android:layout_height="wrap_content" android:lineSpacingMultiplier="1.3" android:textColor="@color/vod_text_secondary" android:textSize="12sp" />
+                        </ScrollView>
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- 右欄／直屏底部：同劇站點切換 + 線路列 + 集數網格 -->
+                <LinearLayout android:id="@+id/detailRightPane" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:orientation="vertical">
+
+                    <LinearLayout android:id="@+id/detailAltSitesRow" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingBottom="8dp" android:visibility="gone">
+
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:paddingBottom="4dp" android:text="@string/vod_alt_sites_label" android:textColor="@color/vod_accent" android:textSize="12sp" android:textStyle="bold" />
+
+                        <androidx.recyclerview.widget.RecyclerView android:id="@+id/rvDetailAltSites" android:layout_width="match_parent" android:layout_height="wrap_content" android:clipToPadding="false" android:overScrollMode="never" />
+                    </LinearLayout>
+
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:paddingBottom="6dp" android:text="@string/vod_source_lines_label" android:textColor="@color/vod_text_primary" android:textSize="13sp" android:textStyle="bold" />
+
+                    <androidx.recyclerview.widget.RecyclerView android:id="@+id/rvDetailSources" android:layout_width="match_parent" android:layout_height="wrap_content" android:clipToPadding="false" android:overScrollMode="never" android:paddingBottom="10dp" />
+
+                    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal" android:paddingBottom="6dp">
+
+                        <TextView android:id="@+id/tvDetailEpisodeHeader" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="@string/vod_episodes_label" android:textColor="@color/vod_text_primary" android:textSize="13sp" android:textStyle="bold" />
+
+                        <TextView android:id="@+id/btnDetailSortOrder" android:layout_width="wrap_content" android:layout_height="30dp" android:background="@drawable/bg_vod_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="10dp" android:text="@string/vod_sort_asc" android:textColor="@color/vod_text_chip" android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <androidx.recyclerview.widget.RecyclerView android:id="@+id/rvDetailEpisodeRanges" android:layout_width="match_parent" android:layout_height="wrap_content" android:clipToPadding="false" android:overScrollMode="never" android:paddingBottom="6dp" android:visibility="gone" />
+
+                    <androidx.recyclerview.widget.RecyclerView android:id="@+id/rvDetailEpisodes" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:clipToPadding="false" android:paddingBottom="8dp" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- 詳情載入中 / 錯誤層 -->
+            <LinearLayout android:id="@+id/detailStateOverlay" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="center" android:gravity="center" android:orientation="vertical" android:visibility="gone">
+
+                <ProgressBar android:id="@+id/detailProgress" android:layout_width="36dp" android:layout_height="36dp" android:indeterminate="true" />
+
+                <TextView android:id="@+id/tvDetailError" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:textColor="@color/vod_text_secondary" android:textSize="14sp" />
+
+                <TextView android:id="@+id/btnDetailRetry" android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginTop="12dp" android:background="@drawable/bg_vod_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="18dp" android:text="@string/vod_retry" android:textColor="@color/vod_text_primary" android:textSize="13sp" android:visibility="gone" />
+            </LinearLayout>
+        </FrameLayout>
+    </LinearLayout>
+
+    <!-- ==================== 3. 全螢幕 WebView 播放畫面 ==================== -->
+    <FrameLayout android:id="@+id/playerContainer" android:layout_width="match_parent" android:layout_height="match_parent" android:background="#000000" android:visibility="gone">
+
+        <!-- WebView 掛載區 -->
+        <FrameLayout android:id="@+id/playerWebHost" android:layout_width="match_parent" android:layout_height="match_parent" />
+
+        <!-- HTML5 全螢幕自訂視圖掛載區 -->
+        <FrameLayout android:id="@+id/playerFullscreenHost" android:layout_width="match_parent" android:layout_height="match_parent" android:background="#000000" android:visibility="gone" />
+
+        <!-- 底部柔和狀態膠囊：起播載入或自動換源時顯示，起播成功自動消失 -->
+        <TextView android:id="@+id/tvPlayerStatusPill" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="bottom|center_horizontal" android:layout_marginBottom="46dp" android:background="@drawable/bg_vod_status_pill" android:paddingHorizontal="16dp" android:paddingVertical="7dp" android:textColor="#F5F5F7" android:textSize="12sp" android:visibility="gone" />
+
+        <!-- TV Box 底部進度條與遙控器狀態 OSD -->
+        <LinearLayout android:id="@+id/playerOsdBar" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_gravity="bottom" android:background="#DC0E121B" android:orientation="vertical" android:paddingHorizontal="20dp" android:paddingTop="10dp" android:paddingBottom="12dp" android:visibility="gone">
+
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
+
+                <TextView android:id="@+id/tvOsdState" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:textColor="#E5A93C" android:textSize="13sp" android:textStyle="bold" />
+
+                <TextView android:id="@+id/tvOsdTime" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#F5F5F7" android:textSize="13sp" android:textStyle="bold" />
+            </LinearLayout>
+
+            <ProgressBar android:id="@+id/pbOsdProgress" style="?android:attr/progressBarStyleHorizontal" android:layout_width="match_parent" android:layout_height="6dp" android:layout_marginTop="6dp" android:max="100" android:progressTint="#E5A93C" />
+
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="@string/vod_player_osd_hint" android:textColor="#9AA3B5" android:textSize="11sp" />
+        </LinearLayout>
+
+        <!-- 右上角低干擾半透明圓角微鈕：控制列收起時隨時叫出 -->
+        <TextView android:id="@+id/btnPlayerShowControls" android:layout_width="wrap_content" android:layout_height="30dp" android:layout_gravity="top|end" android:layout_margin="10dp" android:alpha="0.78" android:background="@drawable/bg_vod_status_pill" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="12dp" android:text="@string/vod_player_menu_btn" android:textColor="#E5A93C" android:textSize="12sp" android:textStyle="bold" android:visibility="gone" />
+
+        <!-- 頂部浮動控制列 -->
+        <LinearLayout android:id="@+id/playerTopBar" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_gravity="top" android:background="@drawable/bg_vod_top_gradient" android:gravity="center_vertical" android:orientation="horizontal" android:paddingHorizontal="12dp" android:paddingTop="10dp" android:paddingBottom="18dp">
+
+            <TextView android:id="@+id/btnPlayerBack" android:layout_width="wrap_content" android:layout_height="34dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="12dp" android:text="@string/vod_back" android:textColor="#F5F5F7" android:textSize="12sp" />
+
+            <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginHorizontal="10dp" android:layout_weight="1" android:orientation="vertical">
+
+                <TextView android:id="@+id/tvPlayerTitle" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:textColor="#FFFFFF" android:textSize="15sp" android:textStyle="bold" />
+
+                <TextView android:id="@+id/tvPlayerSubtitle" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:textColor="#E5A93C" android:textSize="11sp" />
+            </LinearLayout>
+
+            <TextView android:id="@+id/btnPlayerPrevEp" android:layout_width="wrap_content" android:layout_height="34dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="10dp" android:text="@string/vod_prev_ep" android:textColor="#F5F5F7" android:textSize="12sp" />
+
+            <TextView android:id="@+id/btnPlayerNextEp" android:layout_width="wrap_content" android:layout_height="34dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="10dp" android:text="@string/vod_next_ep" android:textColor="#F5F5F7" android:textSize="12sp" />
+
+            <TextView android:id="@+id/btnPlayerSwitchSource" android:layout_width="wrap_content" android:layout_height="34dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="12dp" android:text="@string/vod_switch_source" android:textColor="#0B0E14" android:textSize="12sp" android:textStyle="bold" />
+
+            <TextView android:id="@+id/btnPlayerEpisodes" android:layout_width="wrap_content" android:layout_height="34dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="10dp" android:text="@string/vod_episodes_short" android:textColor="#F5F5F7" android:textSize="12sp" />
+
+            <TextView android:id="@+id/btnPlayerSpeed" android:layout_width="wrap_content" android:layout_height="34dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="10dp" android:text="@string/vod_speed_label" android:textColor="#E5A93C" android:textSize="12sp" android:textStyle="bold" />
+
+            <TextView android:id="@+id/btnPlayerWebMode" android:layout_width="wrap_content" android:layout_height="34dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="10dp" android:text="@string/vod_mode_raw_web" android:textColor="#F5F5F7" android:textSize="12sp" />
+
+            <TextView android:id="@+id/btnPlayerReload" android:layout_width="wrap_content" android:layout_height="34dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="10dp" android:text="@string/vod_reload" android:textColor="#F5F5F7" android:textSize="12sp" />
+
+            <TextView android:id="@+id/btnPlayerHideBar" android:layout_width="wrap_content" android:layout_height="34dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="10dp" android:text="@string/vod_hide_bar" android:textColor="#C5CAD5" android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- 播放頁載入進度條 -->
+        <ProgressBar android:id="@+id/playerLoadProgress" style="?android:attr/progressBarStyleHorizontal" android:layout_width="match_parent" android:layout_height="3dp" android:layout_gravity="top" android:max="100" android:progressTint="#E5A93C" android:visibility="gone" />
+
+        <!-- 右側彈出面板：切換來源 -->
+        <LinearLayout android:id="@+id/playerSourceDrawer" android:layout_width="300dp" android:layout_height="match_parent" android:layout_gravity="end" android:background="#F2111520" android:orientation="vertical" android:padding="14dp" android:visibility="gone">
+
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal" android:paddingBottom="10dp">
+
+                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="@string/vod_source_drawer_title" android:textColor="#E5A93C" android:textSize="16sp" android:textStyle="bold" />
+
+                <TextView android:id="@+id/btnCloseSourceDrawer" android:layout_width="wrap_content" android:layout_height="30dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="10dp" android:text="@string/vod_close" android:textColor="#F5F5F7" android:textSize="12sp" />
+            </LinearLayout>
+
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingBottom="8dp" android:text="@string/vod_source_drawer_hint" android:textColor="#9AA3B5" android:textSize="12sp" />
+
+            <androidx.recyclerview.widget.RecyclerView android:id="@+id/rvPlayerSources" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" />
+
+            <TextView android:id="@+id/btnPlayerCrossSite" android:layout_width="match_parent" android:layout_height="38dp" android:layout_marginTop="10dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:text="@string/vod_cross_site_fallback" android:textColor="#E5A93C" android:textSize="13sp" android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- 右側彈出面板：快速選集 -->
+        <LinearLayout android:id="@+id/playerEpisodeDrawer" android:layout_width="320dp" android:layout_height="match_parent" android:layout_gravity="end" android:background="#F2111520" android:orientation="vertical" android:padding="14dp" android:visibility="gone">
+
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal" android:paddingBottom="10dp">
+
+                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="@string/vod_episodes_label" android:textColor="#E5A93C" android:textSize="16sp" android:textStyle="bold" />
+
+                <TextView android:id="@+id/btnCloseEpisodeDrawer" android:layout_width="wrap_content" android:layout_height="30dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="10dp" android:text="@string/vod_close" android:textColor="#F5F5F7" android:textSize="12sp" />
+            </LinearLayout>
+
+            <androidx.recyclerview.widget.RecyclerView android:id="@+id/rvPlayerEpisodes" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" />
+        </LinearLayout>
+    </FrameLayout>
+
+    <!-- ==================== 4. 阿拉丁隨選品牌進場啟動畫面 ==================== -->
+    <FrameLayout
+        android:id="@+id/vodSplashOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/bg_vod_splash"
+        android:clickable="true"
+        android:focusable="true"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/vodSplashContent"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <FrameLayout
+                android:layout_width="132dp"
+                android:layout_height="132dp">
+
+                <View
+                    android:id="@+id/vodSplashGlow"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:background="@drawable/bg_vod_splash_glow" />
+
+                <ImageView
+                    android:id="@+id/ivSplashLogo"
+                    android:layout_width="108dp"
+                    android:layout_height="108dp"
+                    android:layout_gravity="center"
+                    android:contentDescription="@string/app_name"
+                    android:src="@drawable/ic_launcher_foreground" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/tvSplashTitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:letterSpacing="0.14"
+                android:text="@string/app_name"
+                android:textColor="@color/vod_accent"
+                android:textSize="26sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvSplashSubtitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:letterSpacing="0.06"
+                android:text="@string/vod_splash_subtitle"
+                android:textColor="@color/vod_text_secondary"
+                android:textSize="13sp" />
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:background="@drawable/bg_vod_chip"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="14dp"
+                android:paddingVertical="6dp">
+
+                <ProgressBar
+                    android:layout_width="14dp"
+                    android:layout_height="14dp"
+                    android:indeterminate="true"
+                    android:indeterminateTint="@color/vod_accent" />
+
+                <TextView
+                    android:id="@+id/tvSplashStatus"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:text="@string/vod_splash_loading"
+                    android:textColor="@color/vod_text_chip"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tvSplashVersion"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:textColor="@color/vod_text_muted"
+                android:textSize="11sp" />
+        </LinearLayout>
+    </FrameLayout>
+</FrameLayout>

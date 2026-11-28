@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="vod_tag_image_url" type="id" />
+    <item name="vod_tag_image_job" type="id" />
+</resources>

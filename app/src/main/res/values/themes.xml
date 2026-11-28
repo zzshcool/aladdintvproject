@@ -8,8 +8,8 @@
         <item name="tvFocusStroke">@color/tv_focus_stroke</item>
         <item name="tvTextHighlight">@color/tv_text_highlight</item>
         <item name="colorAccent">?attr/tvAccent</item>
-        <item name="android:windowBackground">@color/tv_background</item>
-        <item name="android:colorBackground">@color/tv_background</item>
+        <item name="android:windowBackground">@color/vod_bg</item>
+        <item name="android:colorBackground">@color/vod_bg</item>
         <item name="android:windowNoTitle">true</item>
         <item name="android:windowActionBar">false</item>
         <item name="android:windowFullscreen">true</item>

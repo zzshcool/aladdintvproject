@@ -1,0 +1,399 @@
+package com.aladdin.tv.vod.ui
+
+import android.graphics.Color
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewOutlineProvider
+import android.widget.ImageView
+import android.widget.TextView
+import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.AsyncListDiffer
+import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.RecyclerView
+import com.aladdin.tv.R
+import com.aladdin.tv.vod.model.VodEpisode
+import com.aladdin.tv.vod.model.VodItem
+import com.aladdin.tv.vod.model.VodPlaySource
+import com.aladdin.tv.vod.network.VodImageLoader
+
+data class VodChipItem(
+    val id: String,
+    val label: String,
+)
+
+class VodNavRailAdapter(
+    private val tvLargeMode: Boolean = false,
+    private val onSelected: (Int, VodChipItem) -> Unit,
+) : RecyclerView.Adapter<VodNavRailAdapter.NavViewHolder>() {
+
+    private var items: List<VodChipItem> = emptyList()
+    private var selectedIndex: Int = 0
+
+    fun submit(list: List<VodChipItem>, activeIndex: Int = 0) {
+        items = list
+        selectedIndex = activeIndex.coerceIn(0, (list.size - 1).coerceAtLeast(0))
+        notifyDataSetChanged()
+    }
+
+    fun setSelectedIndex(index: Int) {
+        if (index == selectedIndex || index !in items.indices) return
+        val prev = selectedIndex
+        selectedIndex = index
+        notifyItemChanged(prev)
+        notifyItemChanged(index)
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): NavViewHolder {
+        val view = LayoutInflater.from(parent.context).inflate(R.layout.item_vod_nav, parent, false) as TextView
+        if (tvLargeMode) {
+            val d = parent.resources.displayMetrics.density
+            view.layoutParams = view.layoutParams.apply { height = (34f * d).toInt() }
+            view.textSize = 14f
+        }
+        return NavViewHolder(view)
+    }
+
+    override fun onBindViewHolder(holder: NavViewHolder, position: Int) {
+        val item = items[position]
+        val isSelected = position == selectedIndex
+        holder.tv.text = item.label
+        holder.tv.isSelected = isSelected
+        holder.tv.setTextColor(
+            ContextCompat.getColor(
+                holder.tv.context,
+                if (isSelected) R.color.vod_on_accent else R.color.vod_text_chip,
+            )
+        )
+        holder.tv.setOnClickListener {
+            val pos = holder.bindingAdapterPosition
+            if (pos != RecyclerView.NO_POSITION) {
+                onSelected(pos, items[pos])
+            }
+        }
+    }
+
+    override fun getItemCount(): Int = items.size
+
+    class NavViewHolder(val tv: TextView) : RecyclerView.ViewHolder(tv)
+}
+
+class VodYearRailAdapter(
+    private val tvLargeMode: Boolean = false,
+    private val onSelected: (Int, VodChipItem) -> Unit,
+) : RecyclerView.Adapter<VodYearRailAdapter.YearViewHolder>() {
+
+    private var items: List<VodChipItem> = emptyList()
+    private var selectedIndex: Int = 0
+
+    fun submit(list: List<VodChipItem>, activeIndex: Int = 0) {
+        items = list
+        selectedIndex = activeIndex.coerceIn(0, (list.size - 1).coerceAtLeast(0))
+        notifyDataSetChanged()
+    }
+
+    fun setSelectedIndex(index: Int) {
+        if (index == selectedIndex || index !in items.indices) return
+        val prev = selectedIndex
+        selectedIndex = index
+        notifyItemChanged(prev)
+        notifyItemChanged(index)
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): YearViewHolder {
+        val view = LayoutInflater.from(parent.context).inflate(R.layout.item_vod_year, parent, false) as TextView
+        if (tvLargeMode) {
+            val d = parent.resources.displayMetrics.density
+            view.layoutParams = view.layoutParams.apply { height = (30f * d).toInt() }
+            view.textSize = 13f
+        }
+        return YearViewHolder(view)
+    }
+
+    override fun onBindViewHolder(holder: YearViewHolder, position: Int) {
+        val item = items[position]
+        val isSelected = position == selectedIndex
+        holder.tv.text = item.label
+        holder.tv.isSelected = isSelected
+        holder.tv.setTextColor(
+            ContextCompat.getColor(
+                holder.tv.context,
+                if (isSelected) R.color.vod_on_accent else R.color.vod_text_chip,
+            )
+        )
+        holder.tv.setOnClickListener {
+            val pos = holder.bindingAdapterPosition
+            if (pos != RecyclerView.NO_POSITION) {
+                setSelectedIndex(pos)
+                onSelected(pos, items[pos])
+            }
+        }
+    }
+
+    override fun getItemCount(): Int = items.size
+
+    class YearViewHolder(val tv: TextView) : RecyclerView.ViewHolder(tv)
+}
+
+class VodChipAdapter(
+    private val tvLargeMode: Boolean = false,
+    private val onSelected: (Int, VodChipItem) -> Unit,
+) : RecyclerView.Adapter<VodChipAdapter.ChipViewHolder>() {
+
+    private var items: List<VodChipItem> = emptyList()
+    private var selectedIndex: Int = 0
+
+    fun submit(list: List<VodChipItem>, activeIndex: Int = 0) {
+        items = list
+        selectedIndex = activeIndex.coerceIn(0, (list.size - 1).coerceAtLeast(0))
+        notifyDataSetChanged()
+    }
+
+    fun setSelectedIndex(index: Int) {
+        if (index == selectedIndex || index !in items.indices) return
+        val prev = selectedIndex
+        selectedIndex = index
+        notifyItemChanged(prev)
+        notifyItemChanged(index)
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ChipViewHolder {
+        val view = LayoutInflater.from(parent.context).inflate(R.layout.item_vod_chip, parent, false) as TextView
+        if (tvLargeMode) {
+            val d = parent.resources.displayMetrics.density
+            view.layoutParams = view.layoutParams.apply { height = (36f * d).toInt() }
+            view.textSize = 14f
+        }
+        return ChipViewHolder(view)
+    }
+
+    override fun onBindViewHolder(holder: ChipViewHolder, position: Int) {
+        val item = items[position]
+        val isSelected = position == selectedIndex
+        holder.tv.text = item.label
+        holder.tv.isSelected = isSelected
+        holder.tv.setTextColor(
+            ContextCompat.getColor(
+                holder.tv.context,
+                if (isSelected) R.color.vod_on_accent else R.color.vod_text_chip,
+            )
+        )
+        holder.tv.setOnClickListener {
+            val pos = holder.bindingAdapterPosition
+            if (pos != RecyclerView.NO_POSITION) {
+                setSelectedIndex(pos)
+                onSelected(pos, items[pos])
+            }
+        }
+    }
+
+    override fun getItemCount(): Int = items.size
+
+    class ChipViewHolder(val tv: TextView) : RecyclerView.ViewHolder(tv)
+}
+
+class VodPosterAdapter(
+    private val imageLoader: VodImageLoader,
+    private val tvLargeMode: Boolean = false,
+    private val onClick: (VodItem) -> Unit,
+) : RecyclerView.Adapter<VodPosterAdapter.PosterViewHolder>() {
+
+    private val differ = AsyncListDiffer(
+        this,
+        object : DiffUtil.ItemCallback<VodItem>() {
+            override fun areItemsTheSame(oldItem: VodItem, newItem: VodItem): Boolean =
+                oldItem.detailUrl == newItem.detailUrl
+
+            override fun areContentsTheSame(oldItem: VodItem, newItem: VodItem): Boolean =
+                oldItem == newItem
+        },
+    )
+
+    fun submit(list: List<VodItem>) {
+        differ.submitList(list.toList())
+    }
+
+    fun append(more: List<VodItem>) {
+        if (more.isEmpty()) return
+        val current = differ.currentList
+        val existingUrls = current.mapTo(HashSet()) { it.detailUrl }
+        val filtered = more.filter { existingUrls.add(it.detailUrl) }
+        if (filtered.isEmpty()) return
+        val combined = ArrayList<VodItem>(current.size + filtered.size)
+        combined.addAll(current)
+        combined.addAll(filtered)
+        differ.submitList(combined)
+    }
+
+    fun currentCount(): Int = differ.currentList.size
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PosterViewHolder {
+        val view = LayoutInflater.from(parent.context).inflate(R.layout.item_vod_card, parent, false)
+        val holder = PosterViewHolder(view)
+        if (tvLargeMode) {
+            holder.tvTitle.textSize = 14f
+            holder.tvSiteTag.textSize = 12f
+            holder.tvRemark.textSize = 12f
+        }
+        return holder
+    }
+
+    override fun onBindViewHolder(holder: PosterViewHolder, position: Int) {
+        val item = differ.currentList[position]
+        holder.tvTitle.text = item.title
+        holder.tvSiteTag.text = if (item.totalSiteCount > 1) {
+            "${item.site.shortName} · ${item.totalSiteCount}站"
+        } else {
+            item.site.shortName
+        }
+        holder.tvSiteTag.setTextColor(
+            runCatching { Color.parseColor(item.site.badgeColorHex) }.getOrDefault(Color.parseColor("#E5A93C"))
+        )
+
+        if (item.remark.isNotBlank()) {
+            holder.tvRemark.visibility = View.VISIBLE
+            holder.tvRemark.text = item.remark
+        } else if (item.regionTag.isNotBlank()) {
+            holder.tvRemark.visibility = View.VISIBLE
+            holder.tvRemark.text = item.regionTag
+        } else {
+            holder.tvRemark.visibility = View.GONE
+        }
+
+        imageLoader.load(
+            imageView = holder.ivPoster,
+            url = item.posterUrl,
+            referer = item.site.baseUrl + "/",
+        )
+
+        holder.itemView.setOnFocusChangeListener { v, hasFocus ->
+            val scale = if (hasFocus) 1.055f else 1.0f
+            v.elevation = if (hasFocus) 12f else 0f
+            v.animate().scaleX(scale).scaleY(scale).setDuration(110).start()
+        }
+        holder.itemView.setOnClickListener {
+            val pos = holder.bindingAdapterPosition
+            if (pos != RecyclerView.NO_POSITION && pos < differ.currentList.size) {
+                onClick(differ.currentList[pos])
+            }
+        }
+    }
+
+    override fun getItemCount(): Int = differ.currentList.size
+
+    class PosterViewHolder(view: View) : RecyclerView.ViewHolder(view) {
+        val posterFrame: View = view.findViewById(R.id.posterFrame)
+        val ivPoster: ImageView = view.findViewById(R.id.ivPoster)
+        val tvSiteTag: TextView = view.findViewById(R.id.tvSiteTag)
+        val tvRemark: TextView = view.findViewById(R.id.tvRemark)
+        val tvTitle: TextView = view.findViewById(R.id.tvTitle)
+
+        init {
+            posterFrame.outlineProvider = ViewOutlineProvider.BACKGROUND
+            posterFrame.clipToOutline = true
+        }
+    }
+}
+
+class VodEpisodeAdapter(
+    private val tvLargeMode: Boolean = false,
+    private val forceDarkStyle: Boolean = false,
+    private val onClick: (VodEpisode) -> Unit,
+) : RecyclerView.Adapter<VodEpisodeAdapter.EpisodeViewHolder>() {
+
+    private var episodes: List<VodEpisode> = emptyList()
+    private var activePlayUrl: String? = null
+
+    fun submit(list: List<VodEpisode>, activeUrl: String? = null) {
+        episodes = list
+        activePlayUrl = activeUrl
+        notifyDataSetChanged()
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): EpisodeViewHolder {
+        val view = LayoutInflater.from(parent.context).inflate(R.layout.item_vod_episode, parent, false) as TextView
+        if (forceDarkStyle) {
+            view.setBackgroundResource(R.drawable.bg_vod_player_chip)
+        }
+        if (tvLargeMode) {
+            val d = parent.resources.displayMetrics.density
+            view.layoutParams = view.layoutParams.apply { height = (46f * d).toInt() }
+            view.textSize = 15f
+        }
+        return EpisodeViewHolder(view)
+    }
+
+    override fun onBindViewHolder(holder: EpisodeViewHolder, position: Int) {
+        val ep = episodes[position]
+        val isActive = ep.playUrl == activePlayUrl
+        holder.tv.text = ep.title
+        holder.tv.isSelected = isActive
+        holder.tv.setTextColor(
+            if (forceDarkStyle) {
+                if (isActive) Color.parseColor("#0B0E14") else Color.parseColor("#F5F5F7")
+            } else {
+                ContextCompat.getColor(
+                    holder.tv.context,
+                    if (isActive) R.color.vod_on_accent else R.color.vod_text_primary,
+                )
+            }
+        )
+        holder.tv.setOnClickListener {
+            val pos = holder.bindingAdapterPosition
+            if (pos != RecyclerView.NO_POSITION) {
+                onClick(episodes[pos])
+            }
+        }
+    }
+
+    override fun getItemCount(): Int = episodes.size
+
+    class EpisodeViewHolder(val tv: TextView) : RecyclerView.ViewHolder(tv)
+}
+
+class VodPlaySourceAdapter(
+    private val onClick: (Int, VodPlaySource) -> Unit,
+) : RecyclerView.Adapter<VodPlaySourceAdapter.SourceViewHolder>() {
+
+    private var sources: List<VodPlaySource> = emptyList()
+    private var activeIndex: Int = 0
+
+    fun submit(list: List<VodPlaySource>, activeIdx: Int) {
+        sources = list
+        activeIndex = activeIdx.coerceIn(0, (list.size - 1).coerceAtLeast(0))
+        notifyDataSetChanged()
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): SourceViewHolder {
+        val view = LayoutInflater.from(parent.context).inflate(R.layout.item_vod_play_source, parent, false)
+        return SourceViewHolder(view)
+    }
+
+    override fun onBindViewHolder(holder: SourceViewHolder, position: Int) {
+        val source = sources[position]
+        val isActive = position == activeIndex
+        holder.itemView.isSelected = isActive
+        holder.tvLabel.text = source.label
+        holder.tvLabel.setTextColor(if (isActive) Color.parseColor("#0B0E14") else Color.parseColor("#F5F5F7"))
+        if (isActive) {
+            holder.tvState.visibility = View.VISIBLE
+            holder.tvState.setText(R.string.vod_source_active)
+            holder.tvState.setTextColor(Color.parseColor("#0B0E14"))
+        } else {
+            holder.tvState.visibility = View.GONE
+        }
+        holder.itemView.setOnClickListener {
+            val pos = holder.bindingAdapterPosition
+            if (pos != RecyclerView.NO_POSITION) {
+                onClick(pos, sources[pos])
+            }
+        }
+    }
+
+    override fun getItemCount(): Int = sources.size
+
+    class SourceViewHolder(view: View) : RecyclerView.ViewHolder(view) {
+        val tvLabel: TextView = view.findViewById(R.id.tvSourceLabel)
+        val tvState: TextView = view.findViewById(R.id.tvSourceState)
+    }
+}

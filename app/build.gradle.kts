@@ -14,15 +14,16 @@ android {
         // target-SDK migration is validated on devices; AGP 8.5 supports SDK 34.
         //noinspection OldTargetApi
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -51,12 +52,6 @@ dependencies {
     implementation(libs.androidx.recyclerview)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.kotlinx.coroutines.android)
-
-    // Media3 ExoPlayer 核心與 HLS、OkHttp 數據源擴展
-    implementation(libs.androidx.media3.exoplayer)
-    implementation(libs.androidx.media3.exoplayer.hls)
-    implementation(libs.androidx.media3.datasource.okhttp)
-    implementation(libs.androidx.media3.ui)
 
     // 網路通訊
     implementation(libs.okhttp)

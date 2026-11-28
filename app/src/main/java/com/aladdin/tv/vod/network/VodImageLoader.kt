@@ -1,0 +1,214 @@
+package com.aladdin.tv.vod.network
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.LruCache
+import android.widget.ImageView
+import com.aladdin.tv.R
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * 輕量級海報圖片載入器：
+ * - 記憶體 LruCache + 磁碟快取 + 取樣降載
+ * - 同 URL 併發鎖去重，避免重複下載相同海報
+ * - 每寫入 20 筆才背景清理磁碟快取，減少列表捲動時的磁碟 I/O
+ */
+class VodImageLoader(
+    private val httpClient: VodHttpClient,
+    cacheDir: File,
+    private val scope: CoroutineScope,
+) {
+    private val diskFolder = File(cacheDir, "vod-posters")
+    private val maxDiskBytes = 150L * 1024 * 1024
+    private val maxDiskAgeMs = 14L * 24L * 60L * 60L * 1000L
+    private val touchIntervalMs = 6L * 60L * 60L * 1000L
+    private val writesSincePrune = AtomicInteger(0)
+    private val lockStripes = Array(64) { Any() }
+
+    private fun lockFor(key: String): Any =
+        lockStripes[(key.hashCode() and Int.MAX_VALUE) % lockStripes.size]
+
+    private val memoryCache: LruCache<String, Bitmap> = run {
+        val maxKb = (Runtime.getRuntime().maxMemory() / 1024L).toInt()
+        val cacheKb = (maxKb / 10).coerceIn(4096, 20480)
+        object : LruCache<String, Bitmap>(cacheKb) {
+            override fun sizeOf(key: String, value: Bitmap): Int =
+                (value.byteCount / 1024).coerceAtLeast(1)
+        }
+    }
+
+    fun load(
+        imageView: ImageView,
+        url: String,
+        referer: String? = null,
+        targetWidthPx: Int = 260,
+        targetHeightPx: Int = 380,
+    ) {
+        val previousJob = imageView.getTag(R.id.vod_tag_image_job) as? Job
+        previousJob?.cancel()
+
+        if (url.isBlank()) {
+            imageView.setTag(R.id.vod_tag_image_url, null)
+            imageView.animate().cancel()
+            imageView.alpha = 1f
+            imageView.setImageDrawable(null)
+            return
+        }
+
+        imageView.setTag(R.id.vod_tag_image_url, url)
+
+        val memBitmap = memoryCache.get(url)
+        if (memBitmap != null && !memBitmap.isRecycled) {
+            imageView.animate().cancel()
+            imageView.alpha = 1f
+            imageView.setImageBitmap(memBitmap)
+            return
+        }
+
+        imageView.animate().cancel()
+        imageView.setImageDrawable(null)
+        val job = scope.launch {
+            val bitmap = withContext(Dispatchers.IO) {
+                loadBitmapInternal(url, referer, targetWidthPx, targetHeightPx)
+            }
+            if (imageView.getTag(R.id.vod_tag_image_url) == url && bitmap != null && !bitmap.isRecycled) {
+                imageView.alpha = 0.25f
+                imageView.setImageBitmap(bitmap)
+                imageView.animate().alpha(1f).setDuration(120L).start()
+            }
+        }
+        imageView.setTag(R.id.vod_tag_image_job, job)
+    }
+
+    private fun loadBitmapInternal(
+        url: String,
+        referer: String?,
+        reqWidth: Int,
+        reqHeight: Int,
+    ): Bitmap? {
+        memoryCache.get(url)?.takeIf { !it.isRecycled }?.let { return it }
+
+        val key = sha256(url)
+        val lock = lockFor(key)
+        return synchronized(lock) {
+            memoryCache.get(url)?.takeIf { !it.isRecycled }?.let { return@synchronized it }
+
+            val file = File(diskFolder, key)
+            val bytes = if (file.isFile && file.length() > 0L) {
+                val now = System.currentTimeMillis()
+                if (now - file.lastModified() >= touchIntervalMs) {
+                    runCatching { file.setLastModified(now) }
+                }
+                runCatching { file.readBytes() }.getOrNull()
+            } else {
+                null
+            } ?: run {
+                val fetched = runCatching { httpClient.fetchBytes(url, referer) }.getOrNull()
+                    ?: return@synchronized null
+                saveToDisk(file, fetched)
+                fetched
+            }
+
+            val bitmap = decodeSampledBitmap(bytes, reqWidth, reqHeight)
+            if (bitmap != null) {
+                memoryCache.put(url, bitmap)
+            }
+            bitmap
+        }
+    }
+
+    /**
+     * 背景預抓最新上架作品海報至磁碟（不解碼至記憶體，零 RAM 負擔），
+     * 若磁碟已有快取則更新時間戳以優先保留最新熱門片海報。
+     */
+    fun prefetchToDisk(url: String, referer: String? = null) {
+        if (url.isBlank()) return
+        val key = sha256(url)
+        val lock = lockFor(key)
+        synchronized(lock) {
+            val file = File(diskFolder, key)
+            val now = System.currentTimeMillis()
+            if (file.isFile && file.length() > 0L) {
+                if (now - file.lastModified() >= touchIntervalMs) {
+                    runCatching { file.setLastModified(now) }
+                }
+                return
+            }
+            val fetched = runCatching { httpClient.fetchBytes(url, referer) }.getOrNull() ?: return
+            saveToDisk(file, fetched)
+        }
+    }
+
+    private fun decodeSampledBitmap(bytes: ByteArray, reqWidth: Int, reqHeight: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        var inSampleSize = 1
+        while (bounds.outHeight / inSampleSize > reqHeight * 2 ||
+            bounds.outWidth / inSampleSize > reqWidth * 2
+        ) {
+            inSampleSize *= 2
+        }
+
+        val opts = BitmapFactory.Options().apply {
+            this.inSampleSize = inSampleSize
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        return runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) }.getOrNull()
+    }
+
+    private fun saveToDisk(file: File, bytes: ByteArray) {
+        runCatching {
+            diskFolder.mkdirs()
+            val tmp = File(diskFolder, "${file.name}.tmp")
+            tmp.writeBytes(bytes)
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
+            }
+            if (writesSincePrune.incrementAndGet() >= 20) {
+                writesSincePrune.set(0)
+                pruneDiskCache()
+            }
+        }
+    }
+
+    private fun pruneDiskCache() {
+        val now = System.currentTimeMillis()
+        var total = 0L
+        diskFolder.listFiles()
+            ?.filter { it.isFile && !it.name.endsWith(".tmp") }
+            ?.sortedByDescending { it.lastModified() }
+            ?.forEach { f ->
+                val age = (now - f.lastModified()).coerceAtLeast(0L)
+                if (age > maxDiskAgeMs) {
+                    f.delete()
+                } else {
+                    total += f.length()
+                    if (total > maxDiskBytes) f.delete()
+                }
+            }
+    }
+
+    fun trimMemory() {
+        memoryCache.trimToSize(memoryCache.maxSize() / 3)
+    }
+
+    fun clear() {
+        memoryCache.evictAll()
+        diskFolder.listFiles()?.forEach { it.delete() }
+    }
+
+    private fun sha256(input: String): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(input.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+}

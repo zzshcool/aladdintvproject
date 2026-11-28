@@ -6,6 +6,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 自託管 APK 應用內更新安裝權限 (Android 8.0+) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- 支援電視盒 (無觸控螢幕、實體遙控器操控) -->
     <uses-feature
@@ -26,15 +28,15 @@
         android:usesCleartextTraffic="true"
         tools:ignore="UnusedAttribute">
 
-        <!-- TV playback intentionally uses either landscape rotation on phones and TV boxes. -->
+        <!-- Supports adaptive Phone (portrait/landscape) and TV Box (landscape) dual UI. -->
         <activity
-            android:name=".ui.MainActivity"
+            android:name=".ui.vod.VodBrowser"
             android:theme="@style/Theme.AladdinTV"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
             android:exported="true"
             android:launchMode="singleTask"
-            android:screenOrientation="sensorLandscape"
-            tools:ignore="DiscouragedApi">
+            android:screenOrientation="unspecified"
+            android:windowSoftInputMode="stateAlwaysHidden|adjustPan">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <!-- 手機端桌面啟動入口 -->
@@ -43,6 +45,16 @@
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
     </application>
 

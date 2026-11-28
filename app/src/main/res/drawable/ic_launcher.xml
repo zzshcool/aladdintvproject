@@ -4,24 +4,66 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+
+    <!-- 深邃午夜劇院底色（API 21-25 專用相容圖示） -->
     <path
-        android:fillColor="#12141A"
-        android:pathData="M0,0h108v108h-108z" />
-    <!-- 電視螢幕外框 -->
+        android:fillColor="#0B0E14"
+        android:pathData="M0,0 h108 v108 h-108 z" />
+    <path
+        android:fillColor="#162038"
+        android:pathData="M54,8 A46,46 0 1,1 53.99,8 Z" />
+    <path
+        android:fillColor="#1AE5A93C"
+        android:pathData="M54,18 A36,36 0 1,1 53.99,18 Z" />
     <path
         android:fillColor="#00000000"
-        android:strokeColor="#00E5FF"
-        android:strokeWidth="4"
+        android:strokeColor="#5CE5A93C"
+        android:strokeWidth="1.4"
+        android:pathData="M54,21 A33,33 0 1,1 53.99,21 Z" />
+
+    <!-- 星光點綴 -->
+    <path
+        android:fillColor="#FFE7A8"
+        android:pathData="M68,26 L69.4,30.2 L73.6,31.6 L69.4,33.0 L68,37.2 L66.6,33.0 L62.4,31.6 L66.6,30.2 Z" />
+    <path
+        android:fillColor="#F4C45A"
+        android:pathData="M78,36 L78.9,38.4 L81.3,39.3 L78.9,40.2 L78,42.6 L77.1,40.2 L74.7,39.3 L77.1,38.4 Z" />
+    <path
+        android:fillColor="#D99B26"
+        android:pathData="M34,32 L34.8,34.2 L37,35 L34.8,35.8 L34,38 L33.2,35.8 L31,35 L33.2,34.2 Z" />
+
+    <!-- 懸浮金色播放符號 -->
+    <path
+        android:fillColor="#FFE394"
+        android:pathData="M48,30.5 L61.5,38.5 L48,46.5 Z" />
+    <path
+        android:fillColor="#E5A93C"
+        android:pathData="M48,38.5 L61.5,38.5 L48,46.5 Z" />
+
+    <!-- 阿拉丁神燈 -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#E5A93C"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:pathData="M24,28 h60 a6,6 0 0 1 6,6 v40 a6,6 0 0 1 -6,6 h-60 a6,6 0 0 1 -6,-6 v-40 a6,6 0 0 1 6,-6 z" />
-    <!-- 播放箭頭 -->
+        android:pathData="M34,58 C25,58 24,47 32,46 C36,45.5 39,49 38,53" />
     <path
-        android:fillColor="#00E5FF"
-        android:pathData="M48,42 L68,54 L48,66 Z" />
-    <!-- 底座天線支架 -->
+        android:fillColor="#E5A93C"
+        android:pathData="M33,57 C34,52 42,50 53,50 C63,50 71,51.5 82,45.5 C84,44.5 85.2,46 83.6,48.2 C76,58 68,67 54,67 C41,67 32.5,63 33,57 Z" />
     <path
-        android:fillColor="#00000000"
-        android:strokeColor="#00E5FF"
-        android:strokeWidth="3"
-        android:pathData="M46,80 L62,80 M54,80 L54,86 M40,86 L68,86" />
+        android:fillColor="#F7CE6D"
+        android:pathData="M36,56.5 C38,53 45,51.6 53.5,51.6 C61.5,51.6 69,52.6 78.5,48.5 C73,54.2 64.5,56.5 53,56.5 C44,56.5 38.5,57.5 36,56.5 Z" />
+    <path
+        android:fillColor="#F4C45A"
+        android:pathData="M45,50.5 C47,47.2 59,47.2 61,50.5 Z" />
+    <path
+        android:fillColor="#FFE7A8"
+        android:pathData="M53,45.5 A2.2,2.2 0 1,1 52.99,45.5 Z" />
+    <path
+        android:fillColor="#B97B18"
+        android:pathData="M48,66.5 L58,66.5 L56.5,71.5 L49.5,71.5 Z" />
+    <path
+        android:fillColor="#E5A93C"
+        android:pathData="M41.5,74.5 C44,71.2 62,71.2 64.5,74.5 L65.5,76.5 L40.5,76.5 Z" />
 </vector>

@@ -2,3 +2,5 @@
 .idea/
 app/build/
 app/src/test/
+apk/
+app/release/

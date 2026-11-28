@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TextView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/tvNavItem"
+    android:layout_width="match_parent"
+    android:layout_height="29dp"
+    android:layout_marginBottom="2dp"
+    android:background="@drawable/bg_vod_nav_item"
+    android:clickable="true"
+    android:ellipsize="end"
+    android:focusable="true"
+    android:gravity="center_vertical"
+    android:maxLines="1"
+    android:paddingHorizontal="10dp"
+    android:textColor="@color/vod_text_chip"
+    android:textSize="12sp"
+    android:textStyle="bold" />

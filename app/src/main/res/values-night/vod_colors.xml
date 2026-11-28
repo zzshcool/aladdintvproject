@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 深色劇院模式 VOD 配色 -->
+    <color name="vod_bg">#0B0E14</color>
+    <color name="vod_surface">#121622</color>
+    <color name="vod_card_bg">#1A1E28</color>
+    <color name="vod_card_border">#282E3D</color>
+    <color name="vod_card_focused">#262B38</color>
+    <color name="vod_chip_bg">#1F2430</color>
+    <color name="vod_chip_border">#30384A</color>
+    <color name="vod_chip_focused">#2E3546</color>
+    <color name="vod_nav_focused">#232A3B</color>
+    <color name="vod_divider">#1D2434</color>
+    <color name="vod_divider_subtle">#202739</color>
+    <color name="vod_accent">#E5A93C</color>
+    <color name="vod_on_accent">#0B0E14</color>
+    <color name="vod_text_primary">#F5F5F7</color>
+    <color name="vod_text_card">#EEF1F6</color>
+    <color name="vod_text_secondary">#9AA3B5</color>
+    <color name="vod_text_muted">#7E879A</color>
+    <color name="vod_text_chip">#DCE1EC</color>
+    <color name="vod_poster_placeholder_start">#242938</color>
+    <color name="vod_poster_placeholder_end">#151822</color>
+    <color name="vod_input_bg">#161B26</color>
+    <color name="vod_input_border">#283145</color>
+</resources>
