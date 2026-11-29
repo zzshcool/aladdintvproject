@@ -705,11 +705,50 @@ class VodBrowser : AppCompatActivity() {
             openDetail(item)
         }
         catalogColumns = calculateCatalogColumns()
-        val catalogLayoutManager = GridLayoutManager(this, catalogColumns)
+        val catalogLayoutManager = object : GridLayoutManager(this, catalogColumns) {
+            override fun onInterceptFocusSearch(focused: View, direction: Int): View? {
+                val child = binding.rvCatalog.findContainingItemView(focused)
+                    ?: return super.onInterceptFocusSearch(focused, direction)
+                val pos = getPosition(child)
+                val count = itemCount
+                if (pos == RecyclerView.NO_POSITION || count <= 0) {
+                    return super.onInterceptFocusSearch(focused, direction)
+                }
+                val cols = spanCount.coerceAtLeast(1)
+                return when (direction) {
+                    View.FOCUS_DOWN -> {
+                        val nextPos = when {
+                            pos + cols < count -> pos + cols
+                            pos / cols < (count - 1) / cols -> count - 1
+                            else -> pos
+                        }
+                        findViewByPosition(nextPos) ?: focused
+                    }
+
+                    View.FOCUS_UP -> {
+                        if (pos >= cols) {
+                            findViewByPosition(pos - cols) ?: focused
+                        } else {
+                            super.onInterceptFocusSearch(focused, direction)
+                        }
+                    }
+
+                    View.FOCUS_RIGHT -> {
+                        val isRightEdge = (pos % cols == cols - 1) || (pos == count - 1)
+                        if (isRightEdge) focused else super.onInterceptFocusSearch(focused, direction)
+                    }
+
+                    else -> super.onInterceptFocusSearch(focused, direction)
+                }
+            }
+        }
         binding.rvCatalog.layoutManager = catalogLayoutManager
         binding.rvCatalog.adapter = catalogAdapter
         binding.rvCatalog.setItemViewCacheSize(16)
         binding.rvCatalog.itemAnimator = null
+        // TV 模式改由方向鍵與捲動自動載入下一頁，避免底部膠囊搶焦點或隱藏時造成焦點跳回左側選單
+        binding.btnLoadMore.isFocusable = !isTvUi
+        binding.btnLoadMore.isFocusableInTouchMode = !isTvUi
         binding.rvCatalog.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
                 val total = catalogAdapter.itemCount
@@ -2484,18 +2523,60 @@ class VodBrowser : AppCompatActivity() {
                 }
             }
 
+            KeyEvent.KEYCODE_DPAD_UP -> {
+                val itemView = binding.rvCatalog.findContainingItemView(focused)
+                if (itemView != null) {
+                    val pos = binding.rvCatalog.getChildAdapterPosition(itemView)
+                    val cols = catalogColumns.coerceAtLeast(1)
+                    if (pos >= cols) {
+                        focusCatalogPosition(pos - cols)
+                        return true
+                    }
+                }
+            }
+
             KeyEvent.KEYCODE_DPAD_DOWN -> {
                 val itemView = binding.rvCatalog.findContainingItemView(focused)
                 if (itemView != null) {
                     val pos = binding.rvCatalog.getChildAdapterPosition(itemView)
                     val total = catalogAdapter.itemCount
-                    if (pos >= 0 && total > 0 && pos >= total - catalogColumns && !isLoadingMore && nextPageUrls.isNotEmpty()) {
-                        loadMoreCatalog()
+                    val cols = catalogColumns.coerceAtLeast(1)
+                    if (pos >= 0 && total > 0) {
+                        val nextPos = when {
+                            pos + cols < total -> pos + cols
+                            pos / cols < (total - 1) / cols -> total - 1
+                            else -> -1
+                        }
+                        val triggerLoadPos = if (nextPos >= 0) nextPos else pos
+                        if (triggerLoadPos >= total - cols * 2 && !isLoadingMore && nextPageUrls.isNotEmpty()) {
+                            loadMoreCatalog()
+                        }
+                        if (nextPos >= 0) {
+                            focusCatalogPosition(nextPos)
+                        }
+                        return true
                     }
                 }
             }
         }
         return false
+    }
+
+    private fun focusCatalogPosition(targetPos: Int) {
+        val total = catalogAdapter.itemCount
+        if (targetPos !in 0 until total) return
+        lastFocusedCatalogPos = targetPos
+        val existing = binding.rvCatalog.findViewHolderForAdapterPosition(targetPos)?.itemView
+        if (existing != null) {
+            existing.requestFocus()
+        } else {
+            binding.rvCatalog.scrollToPosition(targetPos)
+            binding.rvCatalog.post {
+                if (screenMode == ScreenMode.BROWSE && targetPos < catalogAdapter.itemCount) {
+                    binding.rvCatalog.findViewHolderForAdapterPosition(targetPos)?.itemView?.requestFocus()
+                }
+            }
+        }
     }
 
     private fun calculateCatalogColumns(): Int {
