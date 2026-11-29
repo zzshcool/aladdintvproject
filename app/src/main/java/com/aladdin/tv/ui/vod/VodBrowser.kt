@@ -1653,14 +1653,15 @@ class VodBrowser : AppCompatActivity() {
             val src = currentActiveSource
             if (isNativePlayerActive && detail != null && src != null) {
                 val curSec = nativePlayerController.getSnapshot().currentSec
-                showPlayerStatusPill("已切換至網頁播放器模式…", autoDismissMs = 2500L)
+                hidePlayerControls(showSmallButton = true)
+                showPlayerStatusPill("已切換至網頁模式（按 OK 可播放／暫停）", autoDismissMs = 3000L)
                 playSourceWithDualEngine(detail.site, src, curSec, forceWebView = true)
             } else {
                 val nextTheater = !playerController.theaterMode
                 playerController.setTheaterMode(nextTheater)
                 updateWebModeButtonLabel()
+                scheduleAutoHideControls()
             }
-            scheduleAutoHideControls()
         }
         binding.btnPlayerReload.setOnClickListener {
             showPlayerStatusPill("正在重新載入目前片源…")
@@ -1731,8 +1732,8 @@ class VodBrowser : AppCompatActivity() {
         playSourcesJob?.cancel()
         prefetchNextEpJob?.cancel()
         if (detail.site == VodSite.DRAMAQ_XYZ || detail.site == VodSite.DRAMASQ_IO) {
-            showPlayerControls()
-            showPlayerStatusPill("正在解析可用片源…")
+            if (isTvUi) hidePlayerControls(showSmallButton = true) else showPlayerControls()
+            showPlayerStatusPill("正在解析 ${detail.title} · ${episode.title} 可用片源…")
             playSourcesJob = lifecycleScope.launch {
                 val dynamicSources = try {
                     repository.loadDynamicPlaySources(detail.site, episode.playUrl)
@@ -1760,9 +1761,16 @@ class VodBrowser : AppCompatActivity() {
             }
         } else {
             saveWatchHistory(detail, episode, activeSource)
-            showPlayerStatusPill("正在載入 ${activeSource.label} (${preferredIdx + 1}/${initialSources.size})…")
+            if (isTvUi) {
+                hidePlayerControls(showSmallButton = true)
+                showPlayerStatusPill(
+                    "正在載入 ${detail.title} · ${episode.title}（${activeSource.label} ${preferredIdx + 1}/${initialSources.size}）…"
+                )
+            } else {
+                showPlayerStatusPill("正在載入 ${activeSource.label} (${preferredIdx + 1}/${initialSources.size})…")
+                showPlayerControls()
+            }
             playSourceWithDualEngine(detail.site, activeSource, resumeSec, forceWebView = false)
-            showPlayerControls()
         }
     }
 
@@ -1788,8 +1796,8 @@ class VodBrowser : AppCompatActivity() {
 
     /**
      * 雙引擎起播調度：
-     * 1. 優先以純 HTTP 快速提取 6 大直連站串流 -> 直接交給原生 ExoPlayer 硬體解碼（免開 WebView）。
-     * 2. 其餘動態 JS 解密站點（tw.dramaq.io / aigm.tv）先以 WebView 劇院模式啟動並開啟背景嗅探；
+     * 1. 優先以純 HTTP 快速提取 7 大直連站串流 -> 直接交給原生 ExoPlayer 硬體解碼（免開 WebView）。
+     * 2. 其餘動態 JS 解密站點（tw.dramaq.io）先以 WebView 劇院模式啟動並開啟背景嗅探；
      *    一旦攔截到 .m3u8/.mp4 立刻切換為原生硬解並銷毀 WebView，若原生解碼異常則自動無縫退回 WebView 保底。
      */
     private fun playSourceWithDualEngine(
@@ -1884,9 +1892,14 @@ class VodBrowser : AppCompatActivity() {
                 saveCurrentPlaybackProgress(snap)
             }
         } else {
-            playerController.togglePlayPause { snap ->
-                showPlayerOsd(if (snap.isPaused) "已暫停" else "播放中", snap)
-            }
+            playerController.togglePlayPause(
+                onSnapshot = { snap ->
+                    showPlayerOsd(if (snap.isPaused) "已暫停" else "播放中", snap)
+                },
+                onFallbackTapped = { hint ->
+                    showPlayerStatusPill(hint, autoDismissMs = 1800L)
+                },
+            )
         }
     }
 
@@ -2315,18 +2328,41 @@ class VodBrowser : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (screenMode == ScreenMode.PLAYER) {
+            val drawersClosed = binding.playerSourceDrawer.visibility != View.VISIBLE &&
+                binding.playerEpisodeDrawer.visibility != View.VISIBLE
+            val topBarVisible = binding.playerTopBar.visibility == View.VISIBLE
+            val canTogglePlayWithOk = drawersClosed &&
+                (!topBarVisible || !isDescendantOf(currentFocus, binding.playerTopBar))
+
+            if (event.action == KeyEvent.ACTION_UP) {
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                    KeyEvent.KEYCODE_MEDIA_PLAY,
+                    KeyEvent.KEYCODE_MEDIA_PAUSE,
+                    -> return true
+
+                    KeyEvent.KEYCODE_DPAD_CENTER,
+                    KeyEvent.KEYCODE_ENTER,
+                    -> if (canTogglePlayWithOk) return true
+                }
+            }
+        }
         if (event.action == KeyEvent.ACTION_DOWN) {
             if (screenMode == ScreenMode.BROWSE && isTvUi && handleBrowseDpadKey(event.keyCode)) {
                 return true
             }
             if (screenMode == ScreenMode.PLAYER) {
-                val overlaysHidden = binding.playerTopBar.visibility != View.VISIBLE &&
-                    binding.playerSourceDrawer.visibility != View.VISIBLE &&
+                val drawersClosed = binding.playerSourceDrawer.visibility != View.VISIBLE &&
                     binding.playerEpisodeDrawer.visibility != View.VISIBLE
+                val topBarVisible = binding.playerTopBar.visibility == View.VISIBLE
+                val overlaysHidden = !topBarVisible && drawersClosed
+                val canTogglePlayWithOk = drawersClosed &&
+                    (!topBarVisible || !isDescendantOf(currentFocus, binding.playerTopBar))
                 when (event.keyCode) {
                     KeyEvent.KEYCODE_MENU -> {
                         hidePlayerOsd()
-                        if (binding.playerTopBar.visibility == View.VISIBLE) {
+                        if (topBarVisible) {
                             hidePlayerControls(showSmallButton = true)
                         } else {
                             showPlayerControls()
@@ -2335,24 +2371,27 @@ class VodBrowser : AppCompatActivity() {
                         return true
                     }
 
-                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                        toggleActivePlayPause()
+                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                    KeyEvent.KEYCODE_MEDIA_PLAY,
+                    KeyEvent.KEYCODE_MEDIA_PAUSE,
+                    -> {
+                        if (event.repeatCount == 0) toggleActivePlayPause()
                         return true
                     }
 
                     KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_MEDIA_NEXT -> {
-                        stepEpisode(+1)
+                        if (event.repeatCount == 0) stepEpisode(+1)
                         return true
                     }
 
                     KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
-                        stepEpisode(-1)
+                        if (event.repeatCount == 0) stepEpisode(-1)
                         return true
                     }
 
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                        if (overlaysHidden) {
-                            toggleActivePlayPause()
+                        if (canTogglePlayWithOk) {
+                            if (event.repeatCount == 0) toggleActivePlayPause()
                             return true
                         }
                     }
@@ -2391,6 +2430,15 @@ class VodBrowser : AppCompatActivity() {
             }
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    private fun isDescendantOf(view: View?, ancestor: View): Boolean {
+        var cur: Any? = view
+        while (cur is View) {
+            if (cur === ancestor) return true
+            cur = cur.parent
+        }
+        return false
     }
 
     private fun handleBrowseDpadKey(keyCode: Int): Boolean {

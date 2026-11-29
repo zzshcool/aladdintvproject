@@ -83,6 +83,7 @@ class VodHttpClient(
         forceRefresh: Boolean = false,
         cookieHeader: String? = null,
         fallbackToStaleOnError: Boolean = true,
+        autoCache: Boolean = true,
     ): VodHtmlFetchResult {
         val url = urlString.toHttpUrl()
         val cacheKey = sha256("$urlString|${cookieHeader.orEmpty()}")
@@ -112,8 +113,30 @@ class VodHttpClient(
         }
         val latencyMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs).coerceAtLeast(1L)
 
-        saveHtmlCache(cacheFile, fresh)
+        if (autoCache && !looksLikeChallengeOrErrorPage(fresh)) {
+            saveHtmlCache(cacheFile, fresh)
+        }
         return VodHtmlFetchResult(html = fresh, fromCache = false, latencyMs = latencyMs)
+    }
+
+    /**
+     * 由呼叫端在確認 HTML 解析有效後寫入磁碟快取，避免驗證頁或異常 HTTP 200 覆蓋既有良好快取。
+     */
+    fun saveCachedHtml(urlString: String, html: String, cookieHeader: String? = null) {
+        if (looksLikeChallengeOrErrorPage(html)) return
+        val cacheKey = sha256("$urlString|${cookieHeader.orEmpty()}")
+        saveHtmlCache(File(htmlCacheFolder, cacheKey), html)
+    }
+
+    private fun looksLikeChallengeOrErrorPage(html: String): Boolean {
+        if (html.isBlank()) return true
+        val head = html.take(4096).lowercase()
+        return head.contains("just a moment") ||
+            head.contains("cf-browser-verification") ||
+            head.contains("cf-challenge") ||
+            head.contains("checking your browser") ||
+            head.contains("attention required! | cloudflare") ||
+            head.contains("enable javascript and cookies to continue")
     }
 
     @Throws(IOException::class)

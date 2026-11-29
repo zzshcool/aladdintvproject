@@ -2,6 +2,7 @@ package com.aladdin.tv.vod.update
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -93,6 +94,7 @@ class VodUpdateManager(private val context: Context) {
         private const val APK_CACHE_DIR = "apk-updates"
         private const val MAX_JSON_BYTES = 512L * 1024L
         private const val MAX_FOLDER_HTML_BYTES = 2L * 1024L * 1024L
+        private const val MAX_APK_BYTES = 150L * 1024L * 1024L
     }
 
     private data class DriveFolderEntry(
@@ -228,6 +230,9 @@ class VodUpdateManager(private val context: Context) {
                 val downloadUrl = normalizeDownloadUrl(rawUrl)
                 val parsedUrl = downloadUrl.toHttpUrlOrNull()
                     ?: return@withContext VodUpdateCheckResult.Error("更新網址格式不正確")
+                if (!parsedUrl.isHttps) {
+                    return@withContext VodUpdateCheckResult.Error("更新來源網址僅支援 HTTPS")
+                }
 
                 val jsonText = fetchText(parsedUrl)
                 val remote = parseVersionJson(jsonText)
@@ -278,8 +283,11 @@ class VodUpdateManager(private val context: Context) {
 
     private fun resolveFolderApkUrl(rawApkRef: String, entries: List<DriveFolderEntry>): String? {
         val trimmed = rawApkRef.trim()
-        if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+        if (trimmed.startsWith("https://", ignoreCase = true)) {
             return trimmed
+        }
+        if (trimmed.startsWith("http://", ignoreCase = true)) {
+            return null
         }
         if (trimmed.isNotEmpty()) {
             // 若在 version.json 的 apkUrl 直接填寫同資料夾內的 APK 檔名，自動配對其 Google Drive File ID
@@ -427,6 +435,9 @@ class VodUpdateManager(private val context: Context) {
         val initialUrl = normalizeDownloadUrl(info.apkUrl)
         val firstHttpUrl = initialUrl.toHttpUrlOrNull()
             ?: throw IOException("APK 下載網址無效")
+        if (!firstHttpUrl.isHttps) {
+            throw IOException("APK 下載網址僅支援 HTTPS")
+        }
 
         updateDir.mkdirs()
         cleanupOldApks()
@@ -443,6 +454,9 @@ class VodUpdateManager(private val context: Context) {
                 .build()
 
             httpClient.newCall(req).execute().use { response ->
+                if (!response.request.url.isHttps) {
+                    throw IOException("下載連線降級為非 HTTPS，已中止下載")
+                }
                 if (!response.isSuccessful) {
                     throw IOException("下載失敗 (HTTP ${response.code})，請確認 Google Drive 檔案已設為「知道連結的任何人」")
                 }
@@ -461,33 +475,48 @@ class VodUpdateManager(private val context: Context) {
                     if (attempt >= 2) {
                         throw IOException("Google Drive 確認下載逾時，請改用其他連結或稍後再試")
                     }
-                    currentUrl = confirmedUrl.toHttpUrlOrNull()
+                    val nextUrl = confirmedUrl.toHttpUrlOrNull()
                         ?: throw IOException("無法解析 Google Drive 確認下載網址")
+                    if (!nextUrl.isHttps) {
+                        throw IOException("確認下載網址非 HTTPS，已中止下載")
+                    }
+                    currentUrl = nextUrl
                     return@use
                 }
 
                 val totalBytes = body.contentLength()
+                if (totalBytes > MAX_APK_BYTES) {
+                    throw IOException("APK 檔案超過大小上限（150 MB），已中止下載")
+                }
                 val source = body.source()
                 val digest = if (info.sha256.isNotBlank()) MessageDigest.getInstance("SHA-256") else null
                 var downloaded = 0L
                 var lastReportMs = 0L
 
-                FileOutputStream(tempFile).use { out ->
-                    val buffer = ByteArray(16 * 1024)
-                    while (true) {
-                        coroutineContext.ensureActive()
-                        val read = source.read(buffer)
-                        if (read == -1) break
-                        out.write(buffer, 0, read)
-                        digest?.update(buffer, 0, read)
-                        downloaded += read
-                        val now = System.currentTimeMillis()
-                        if (now - lastReportMs >= 150L) {
-                            lastReportMs = now
-                            onProgress(VodDownloadProgress(downloaded, totalBytes))
+                try {
+                    FileOutputStream(tempFile).use { out ->
+                        val buffer = ByteArray(16 * 1024)
+                        while (true) {
+                            coroutineContext.ensureActive()
+                            val read = source.read(buffer)
+                            if (read == -1) break
+                            downloaded += read
+                            if (downloaded > MAX_APK_BYTES) {
+                                throw IOException("APK 下載超過大小上限（150 MB），已中止下載")
+                            }
+                            out.write(buffer, 0, read)
+                            digest?.update(buffer, 0, read)
+                            val now = System.currentTimeMillis()
+                            if (now - lastReportMs >= 150L) {
+                                lastReportMs = now
+                                onProgress(VodDownloadProgress(downloaded, totalBytes))
+                            }
                         }
+                        out.flush()
                     }
-                    out.flush()
+                } catch (err: Throwable) {
+                    tempFile.delete()
+                    throw err
                 }
                 onProgress(VodDownloadProgress(downloaded, totalBytes))
 
@@ -503,6 +532,8 @@ class VodUpdateManager(private val context: Context) {
                         throw IOException("APK SHA-256 校驗失敗，已中止安裝")
                     }
                 }
+
+                verifyDownloadedApkArchive(tempFile)
 
                 if (targetFile.exists()) targetFile.delete()
                 if (!tempFile.renameTo(targetFile)) {
@@ -623,6 +654,30 @@ class VodUpdateManager(private val context: Context) {
     private fun extractHtmlAttr(tag: String, attrName: String): String? {
         val match = Regex("""\b$attrName\s*=\s*["']([^"']*)["']""", RegexOption.IGNORE_CASE).find(tag)
         return match?.groupValues?.get(1)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun verifyDownloadedApkArchive(apkFile: File) {
+        val pm = appContext.packageManager
+        val archiveInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(0L))
+        } else {
+            pm.getPackageArchiveInfo(apkFile.absolutePath, 0)
+        }
+        if (archiveInfo == null) {
+            apkFile.delete()
+            throw IOException("下載的檔案無法解析為有效 Android APK，已中止安裝")
+        }
+        if (archiveInfo.packageName != appContext.packageName) {
+            apkFile.delete()
+            throw IOException("APK 套件名稱不符（${archiveInfo.packageName}），已中止安裝")
+        }
+        val archiveVersionCode = PackageInfoCompat.getLongVersionCode(archiveInfo)
+        val currentVersionCode = getCurrentVersionCode()
+        if (archiveVersionCode < currentVersionCode) {
+            apkFile.delete()
+            throw IOException("APK 版本號（$archiveVersionCode）低於目前安裝版本（$currentVersionCode），已中止安裝")
+        }
     }
 
     private fun isValidApkZipHeader(file: File): Boolean {

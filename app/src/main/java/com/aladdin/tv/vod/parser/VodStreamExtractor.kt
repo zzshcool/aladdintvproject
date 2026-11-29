@@ -19,8 +19,8 @@ data class VodExtractedStream(
 
 /**
  * 輕量直連串流提取器：
- * - 針對實測可直接拉取 .m3u8/.mp4 的 6 大站點，跳過 WebView 直接取得串流與必帶 Referer/Cookie 交給 ExoPlayer 硬解
- * - 若站點採前端動態 JS 解密（tw.dramaq.io / aigm.tv）或暫時抓不到明文串流，回傳 null 交由背景 WebView 嗅探或劇院模式保底
+ * - 針對實測可直接拉取 .m3u8/.mp4 的 7 大站點，跳過 WebView 直接取得串流與必帶 Referer/Cookie 交給 ExoPlayer 硬解
+ * - 若站點採前端動態 JS 解密（tw.dramaq.io）或暫時抓不到明文串流，回傳 null 交由背景 WebView 嗅探或劇院模式保底
  */
 object VodStreamExtractor {
 
@@ -87,25 +87,34 @@ object VodStreamExtractor {
 
         when (site) {
             VodSite.DRAMASQ_NET, VodSite.DRAMASQ_TR, VodSite.CHINAQ_NET -> {
-                extractMacCmsStream(httpClient, source)
+                extractMacCmsStream(httpClient, source, sendSidCookie = true)
+            }
+
+            VodSite.AIGM_TV -> {
+                extractMacCmsStream(httpClient, source, sendSidCookie = false)
             }
 
             VodSite.GIMY_TV -> {
                 extractGimyStream(httpClient, source)
             }
 
-            // tw.dramaq.io / aigm.tv 採前端 JS 動態解密取流，交由 WebView 嗅探或劇院模式處理
-            VodSite.TW_DRAMAQ, VodSite.AIGM_TV, VodSite.DRAMASQ_IO, VodSite.DRAMAQ_XYZ -> null
+            // tw.dramaq.io 採前端 JS 動態解密取流；dramasq.io / dramaq.xyz 若未取得 directStreamUrl 則交由 WebView 嗅探保底
+            VodSite.TW_DRAMAQ, VodSite.DRAMASQ_IO, VodSite.DRAMAQ_XYZ -> null
         }
     }
 
     private fun extractMacCmsStream(
         httpClient: VodHttpClient,
         source: VodPlaySource,
+        sendSidCookie: Boolean = true,
     ): VodExtractedStream? {
         val cleanPlayUrl = source.playUrl.substringBefore('#')
-        val sid = source.cookieSid.ifBlank { "1" }
-        val cookieHeader = "sid=$sid"
+        val cookieHeader = if (sendSidCookie) {
+            val sid = source.cookieSid.ifBlank { "1" }
+            "sid=$sid"
+        } else {
+            null
+        }
         val html = runCatching {
             httpClient.fetchHtml(cleanPlayUrl, forceRefresh = false, cookieHeader = cookieHeader)
         }.getOrNull() ?: return null
@@ -121,7 +130,7 @@ object VodStreamExtractor {
                     return VodExtractedStream(
                         streamUrl = decoded,
                         referer = cleanPlayUrl,
-                        cookie = cookieHeader,
+                        cookie = cookieHeader.orEmpty(),
                     )
                 }
             }
@@ -133,7 +142,7 @@ object VodStreamExtractor {
             return VodExtractedStream(
                 streamUrl = m3u8,
                 referer = cleanPlayUrl,
-                cookie = cookieHeader,
+                cookie = cookieHeader.orEmpty(),
             )
         }
         return null

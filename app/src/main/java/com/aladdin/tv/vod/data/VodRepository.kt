@@ -226,9 +226,13 @@ class VodRepository(
                                         urlString = url,
                                         forceRefresh = false,
                                         fallbackToStaleOnError = false,
+                                        autoCache = false,
                                     )
                                     if (!fetched.fromCache) {
                                         val parsed = VodSiteParser.parseCatalog(site, fetched.html, url)
+                                        if (parsed.items.isNotEmpty()) {
+                                            httpClient.saveCachedHtml(url, fetched.html)
+                                        }
                                         healthMonitor.recordCatalogResult(
                                             site = site,
                                             url = url,
@@ -304,8 +308,12 @@ class VodRepository(
                             urlString = probeUrl,
                             forceRefresh = true,
                             fallbackToStaleOnError = false,
+                            autoCache = false,
                         )
                         val parsed = VodSiteParser.parseCatalog(site, fetched.html, probeUrl)
+                        if (parsed.items.isNotEmpty()) {
+                            httpClient.saveCachedHtml(probeUrl, fetched.html)
+                        }
                         healthMonitor.recordCatalogResult(
                             site = site,
                             url = probeUrl,
@@ -412,8 +420,21 @@ class VodRepository(
     }
 
     suspend fun loadDetail(item: VodItem, forceRefresh: Boolean = false): VodDetail = withContext(Dispatchers.IO) {
-        val html = httpClient.fetchHtml(item.detailUrl, forceRefresh = forceRefresh)
-        VodSiteParser.parseDetail(item.site, html, item)
+        val fetched = httpClient.fetchHtmlWithMeta(
+            urlString = item.detailUrl,
+            forceRefresh = forceRefresh,
+            fallbackToStaleOnError = !forceRefresh,
+            autoCache = false,
+        )
+        val detail = VodSiteParser.parseDetail(item.site, fetched.html, item)
+        if (!fetched.fromCache) {
+            if (detail.sourceLines.isNotEmpty()) {
+                httpClient.saveCachedHtml(item.detailUrl, fetched.html)
+            } else if (!forceRefresh) {
+                loadCachedDetailSnapshot(item)?.first?.let { return@withContext it }
+            }
+        }
+        detail
     }
 
     fun buildPlaySourcesFromDetail(
@@ -883,8 +904,9 @@ class VodRepository(
                         urlString = url,
                         forceRefresh = forceRefresh,
                         fallbackToStaleOnError = !forceRefresh,
+                        autoCache = false,
                     )
-                    val parsedRaw = if (isSearch) {
+                    var parsedRaw = if (isSearch) {
                         VodSiteParser.parseSearch(site, fetched.html, url)
                     } else {
                         VodSiteParser.parseCatalog(site, fetched.html, url)
@@ -898,6 +920,17 @@ class VodRepository(
                             latencyMs = fetched.latencyMs,
                             strictEmptyCheck = !isSearch && clientSideYearFilter.isNullOrBlank(),
                         )
+                        if (parsedRaw.items.isNotEmpty()) {
+                            httpClient.saveCachedHtml(url, fetched.html)
+                        } else if (!isSearch && !forceRefresh) {
+                            // 遠端回傳異常空頁或驗證頁時不覆蓋快取，並優先沿用既有的有效磁碟快取
+                            httpClient.readCachedHtml(url)?.let { stale ->
+                                val staleParsed = VodSiteParser.parseCatalog(site, stale.html, url)
+                                if (staleParsed.items.isNotEmpty()) {
+                                    parsedRaw = staleParsed
+                                }
+                            }
+                        }
                     }
                     // dramasq.io 與 dramaq.xyz 採全列表單頁附帶年份標籤，於用戶端精準過濾
                     val parsed = if (!isSearch) {
@@ -979,22 +1012,28 @@ class VodRepository(
     /**
      * 將不同站點的同名作品歸併為單張主卡，其餘站點收錄至 alternateSources，
      * 進入詳情頁即可一鍵切換站點，免去重複刷屏與重複搜尋。
+     * 若兩筆作品皆有明確年份且相差 >= 2 年，視為同名翻拍／不同版本而不合併。
      */
     private fun deduplicateAcrossSites(items: List<VodItem>): List<VodItem> {
-        val grouped = LinkedHashMap<String, MutableList<VodItem>>()
+        val grouped = LinkedHashMap<String, MutableList<MutableList<VodItem>>>()
         for (item in items) {
             val key = normalizeTitleKey(item.title)
             if (key.isEmpty()) {
-                grouped[item.detailUrl] = mutableListOf(item)
+                grouped[item.detailUrl] = mutableListOf(mutableListOf(item))
             } else {
-                val list = grouped.getOrPut(key) { mutableListOf() }
-                if (list.none { it.site == item.site }) {
-                    list.add(item)
+                val buckets = grouped.getOrPut(key) { mutableListOf() }
+                val targetGroup = buckets.firstOrNull { isYearCompatible(it, item) }
+                if (targetGroup != null) {
+                    if (targetGroup.none { it.site == item.site }) {
+                        targetGroup.add(item)
+                    }
+                } else {
+                    buckets.add(mutableListOf(item))
                 }
             }
         }
 
-        return grouped.values.map { group ->
+        return grouped.values.flatten().map { group ->
             if (group.size == 1) {
                 group[0]
             } else {
@@ -1013,6 +1052,15 @@ class VodRepository(
                 )
             }
         }
+    }
+
+    private fun isYearCompatible(group: List<VodItem>, candidate: VodItem): Boolean {
+        val candYear = candidate.year.toIntOrNull()?.takeIf { it in 1950..2100 } ?: return true
+        for (existing in group) {
+            val existYear = existing.year.toIntOrNull()?.takeIf { it in 1950..2100 } ?: continue
+            if (kotlin.math.abs(existYear - candYear) >= 2) return false
+        }
+        return true
     }
 
     private fun itemScore(item: VodItem): Int {
@@ -1050,13 +1098,23 @@ class VodRepository(
         return score
     }
 
+    private val parenRegex = Regex("""[（(]([^）)]*)[）)]""")
+    private val seasonMarkerRegex = Regex(
+        """(?i)(?:第[0-9一二三四五六七八九十百]+季|season\s*\d+|s\d{1,2}|第[0-9一二三四五六七八九十]+部)"""
+    )
+    private val bracketTagRegex = Regex("""【.*?】""")
+    private val titlePunctRegex = Regex("""[\s\-_:：·•.,，。!！?？'"「」『』《》/／\\]""")
+
     private fun normalizeTitleKey(raw: String): String {
-        return raw.lowercase()
-            .replace(Regex("""[（(].*?[）)]"""), "")
-            .replace(Regex("""【.*?】"""), "")
+        val withSeasonPreserved = parenRegex.replace(raw.lowercase()) { match ->
+            val inner = match.groupValues[1]
+            seasonMarkerRegex.find(inner)?.value.orEmpty()
+        }
+        return withSeasonPreserved
+            .replace(bracketTagRegex, "")
             .replace("線上看", "")
             .replace("线上看", "")
-            .replace(Regex("""[\s\-_:：·•.,，。!！?？'"「」『』《》/／\\]"""), "")
+            .replace(titlePunctRegex, "")
             .trim()
     }
 
