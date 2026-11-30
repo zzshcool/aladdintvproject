@@ -16,6 +16,7 @@ import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -148,6 +149,14 @@ class VodBrowser : AppCompatActivity() {
     private var hideControlsJob: Job? = null
     private var statusPillHideJob: Job? = null
     private var osdHideJob: Job? = null
+    private var osdRefreshJob: Job? = null
+    private var remoteSeekCommitJob: Job? = null
+    private var isUserDraggingSeekBar: Boolean = false
+    private var lastOsdDurationSec: Int = 0
+    private var remoteScrubTargetSec: Int = -1
+    private var remoteScrubStreak: Int = 0
+    private var remoteScrubDirection: Int = 0
+    private var remoteScrubLastPressMs: Long = 0L
     private var autoNextJob: Job? = null
     private var backgroundWarmupJob: Job? = null
     private var splashDismissJob: Job? = null
@@ -223,6 +232,9 @@ class VodBrowser : AppCompatActivity() {
             onPlaybackStarted = {
                 hidePlayerStatusPill()
                 prefetchNextEpisodeIfAvailable()
+                if (binding.playerTopBar.visibility == View.VISIBLE && isNativePlayerActive) {
+                    showNativeBottomControls()
+                }
             },
             onPlaybackEnded = {
                 handleEpisodePlaybackEnded()
@@ -243,6 +255,9 @@ class VodBrowser : AppCompatActivity() {
             onPlaybackStarted = {
                 hidePlayerStatusPill()
                 prefetchNextEpisodeIfAvailable()
+                if (binding.playerTopBar.visibility == View.VISIBLE && isNativePlayerActive) {
+                    showNativeBottomControls()
+                }
             },
             onPlaybackEnded = {
                 handleEpisodePlaybackEnded()
@@ -1717,6 +1732,7 @@ class VodBrowser : AppCompatActivity() {
         binding.btnPlayerCrossSite.setOnClickListener {
             val title = currentDetail?.title ?: currentDetailItem?.title ?: return@setOnClickListener
             streamExtractJob?.cancel()
+            cancelRemoteScrub()
             closePlayerDrawers()
             hidePlayerStatusPill()
             hidePlayerOsd()
@@ -1725,12 +1741,58 @@ class VodBrowser : AppCompatActivity() {
             isNativePlayerActive = false
             crossSiteSearchTitle(title)
         }
+        binding.btnOsdRewind.setOnClickListener {
+            stepRemoteScrub(-1)
+            if (binding.playerTopBar.visibility == View.VISIBLE) scheduleAutoHideControls()
+        }
+        binding.btnOsdPlayPause.setOnClickListener {
+            toggleActivePlayPause()
+            if (binding.playerTopBar.visibility == View.VISIBLE) scheduleAutoHideControls()
+        }
+        binding.btnOsdForward.setOnClickListener {
+            stepRemoteScrub(+1)
+            if (binding.playerTopBar.visibility == View.VISIBLE) scheduleAutoHideControls()
+        }
+        binding.sbOsdProgress.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
+                if (!fromUser || lastOsdDurationSec <= 0) return
+                val targetSec = progress.coerceIn(0, lastOsdDurationSec)
+                binding.tvOsdTime.text = "${formatDurationSec(targetSec)} / ${formatDurationSec(lastOsdDurationSec)}"
+                binding.tvOsdState.text = "跳轉至 ${formatDurationSec(targetSec)}"
+                if (!isUserDraggingSeekBar) {
+                    // TV 遙控器焦點位於進度條上按左右微調時走防抖跳轉
+                    scheduleDebouncedSeekTo(targetSec)
+                    if (binding.playerTopBar.visibility == View.VISIBLE) scheduleAutoHideControls()
+                }
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar) {
+                isUserDraggingSeekBar = true
+                hideControlsJob?.cancel()
+                osdHideJob?.cancel()
+                remoteSeekCommitJob?.cancel()
+            }
+
+            override fun onStopTrackingTouch(seekBar: SeekBar) {
+                isUserDraggingSeekBar = false
+                if (lastOsdDurationSec > 0) {
+                    val targetSec = seekBar.progress.coerceIn(0, lastOsdDurationSec)
+                    commitSeekTo(targetSec)
+                }
+                if (binding.playerTopBar.visibility == View.VISIBLE) {
+                    scheduleAutoHideControls()
+                } else {
+                    scheduleOsdAutoHide()
+                }
+            }
+        })
     }
 
     private fun startPlayback(episode: VodEpisode) {
         val detail = currentDetail ?: return
         autoNextJob?.cancel()
         streamExtractJob?.cancel()
+        cancelRemoteScrub()
         hidePlayerOsd()
         imageLoader.trimMemory()
         currentPlayingEpisode = episode
@@ -1873,6 +1935,7 @@ class VodBrowser : AppCompatActivity() {
     }
 
     private fun startNativeEngine(stream: VodExtractedStream, resumeSec: Int) {
+        cancelRemoteScrub()
         playerController.sniffingEnabled = false
         playerController.stopAndRelease()
         isNativePlayerActive = true
@@ -1892,6 +1955,8 @@ class VodBrowser : AppCompatActivity() {
         resumeSec: Int,
         enableSniffing: Boolean,
     ) {
+        cancelRemoteScrub()
+        stopOsdRefreshTicker()
         nativePlayerController.stopAndRelease()
         isNativePlayerActive = false
         binding.playerNativeHost.visibility = View.GONE
@@ -1943,6 +2008,7 @@ class VodBrowser : AppCompatActivity() {
     }
 
     private fun seekActivePlayerBy(deltaSeconds: Int, label: String) {
+        cancelRemoteScrub()
         if (isNativePlayerActive) {
             nativePlayerController.seekBy(deltaSeconds) { snap ->
                 showPlayerOsd(label, snap)
@@ -1954,6 +2020,76 @@ class VodBrowser : AppCompatActivity() {
                 saveCurrentPlaybackProgress(snap)
             }
         }
+    }
+
+    /**
+     * TV Box 遙控器左右鍵／快進退加速預覽跳轉：
+     * - 單按 ±10 秒；1.2 秒內連按 4 次起加速至 ±30 秒、8 次起加速至 ±60 秒
+     * - 立即更新進度條與目標時間預覽，停手 350ms 後一次執行 seekTo，避免 HLS 重複重新緩衝
+     */
+    private fun stepRemoteScrub(direction: Int) {
+        if (!isNativePlayerActive) {
+            seekActivePlayerBy(direction * 10, if (direction > 0) "快轉 10 秒" else "倒退 10 秒")
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (direction == remoteScrubDirection && now - remoteScrubLastPressMs <= 1200L) {
+            remoteScrubStreak++
+        } else {
+            remoteScrubDirection = direction
+            remoteScrubStreak = 1
+        }
+        remoteScrubLastPressMs = now
+
+        val stepSec = when {
+            remoteScrubStreak >= 8 -> 60
+            remoteScrubStreak >= 4 -> 30
+            else -> 10
+        }
+        val snap = nativePlayerController.getSnapshot()
+        val baseSec = if (remoteScrubTargetSec >= 0) remoteScrubTargetSec else snap.currentSec
+        val maxSec = if (snap.durationSec > 0) (snap.durationSec - 1).coerceAtLeast(0) else Int.MAX_VALUE
+        val targetSec = (baseSec + direction * stepSec).coerceIn(0, maxSec)
+        remoteScrubTargetSec = targetSec
+
+        val label = if (direction > 0) "快轉 +${stepSec} 秒" else "倒退 -${stepSec} 秒"
+        showPlayerOsd(label, snap.copy(currentSec = targetSec))
+        scheduleDebouncedSeekTo(targetSec)
+    }
+
+    private fun scheduleDebouncedSeekTo(targetSec: Int) {
+        remoteSeekCommitJob?.cancel()
+        remoteSeekCommitJob = lifecycleScope.launch {
+            delay(350L)
+            commitSeekTo(targetSec)
+        }
+    }
+
+    private fun commitSeekTo(targetSec: Int) {
+        remoteSeekCommitJob?.cancel()
+        remoteScrubTargetSec = -1
+        if (screenMode != ScreenMode.PLAYER) return
+        if (isNativePlayerActive) {
+            nativePlayerController.seekTo(targetSec) { snap ->
+                renderOsdSnapshot(if (snap.isPaused) "已暫停" else "播放中", snap)
+                saveCurrentPlaybackProgress(snap)
+            }
+        } else {
+            playerController.seekTo(targetSec) { snap ->
+                renderOsdSnapshot(if (snap.isPaused) "已暫停" else "播放中", snap)
+                saveCurrentPlaybackProgress(snap)
+            }
+        }
+    }
+
+    private fun cancelRemoteScrub() {
+        remoteSeekCommitJob?.cancel()
+        remoteSeekCommitJob = null
+        remoteScrubTargetSec = -1
+        remoteScrubStreak = 0
+        remoteScrubDirection = 0
+        remoteScrubLastPressMs = 0L
+        isUserDraggingSeekBar = false
     }
 
     private fun refreshCurrentPlayerHeader() {
@@ -2126,14 +2262,21 @@ class VodBrowser : AppCompatActivity() {
         binding.playerTopBar.visibility = View.VISIBLE
         binding.btnPlayerShowControls.visibility = View.GONE
         playerController.setWebViewFocusable(false)
+        if (isNativePlayerActive) {
+            showNativeBottomControls()
+        }
         scheduleAutoHideControls()
     }
 
     private fun hidePlayerControls(showSmallButton: Boolean) {
         hideControlsJob?.cancel()
+        stopOsdRefreshTicker()
         binding.playerTopBar.visibility = View.GONE
         binding.btnPlayerShowControls.visibility =
             if (showSmallButton && screenMode == ScreenMode.PLAYER) View.VISIBLE else View.GONE
+        if (!isUserDraggingSeekBar && remoteSeekCommitJob?.isActive != true) {
+            hidePlayerOsd()
+        }
         if (binding.playerSourceDrawer.visibility != View.VISIBLE &&
             binding.playerEpisodeDrawer.visibility != View.VISIBLE
         ) {
@@ -2144,13 +2287,15 @@ class VodBrowser : AppCompatActivity() {
     private fun scheduleAutoHideControls() {
         hideControlsJob?.cancel()
         if (binding.playerSourceDrawer.visibility == View.VISIBLE ||
-            binding.playerEpisodeDrawer.visibility == View.VISIBLE
+            binding.playerEpisodeDrawer.visibility == View.VISIBLE ||
+            isUserDraggingSeekBar
         ) {
             return
         }
         hideControlsJob = lifecycleScope.launch {
             delay(6500L)
             if (screenMode == ScreenMode.PLAYER &&
+                !isUserDraggingSeekBar &&
                 binding.playerSourceDrawer.visibility != View.VISIBLE &&
                 binding.playerEpisodeDrawer.visibility != View.VISIBLE
             ) {
@@ -2159,26 +2304,83 @@ class VodBrowser : AppCompatActivity() {
         }
     }
 
-    private fun showPlayerOsd(stateLabel: String, snapshot: VodPlaybackSnapshot) {
+    private fun showNativeBottomControls() {
+        if (screenMode != ScreenMode.PLAYER || !isNativePlayerActive) return
         osdHideJob?.cancel()
-        binding.tvOsdState.text = stateLabel
-        binding.tvOsdTime.text = snapshot.formattedTime()
-        if (snapshot.durationSec > 0) {
-            binding.pbOsdProgress.visibility = View.VISIBLE
-            binding.pbOsdProgress.progress = snapshot.progressPercent
-        } else {
-            binding.pbOsdProgress.visibility = View.GONE
-        }
+        val snap = nativePlayerController.getSnapshot()
+        renderOsdSnapshot(if (snap.isPaused) "已暫停" else "播放中", snap)
         binding.playerOsdBar.alpha = 1f
         binding.playerOsdBar.visibility = View.VISIBLE
+        startOsdRefreshTicker()
+    }
+
+    private fun startOsdRefreshTicker() {
+        osdRefreshJob?.cancel()
+        osdRefreshJob = lifecycleScope.launch {
+            while (screenMode == ScreenMode.PLAYER &&
+                isNativePlayerActive &&
+                binding.playerTopBar.visibility == View.VISIBLE
+            ) {
+                delay(1000L)
+                if (!isUserDraggingSeekBar && remoteScrubTargetSec < 0) {
+                    val snap = nativePlayerController.getSnapshot()
+                    renderOsdSnapshot(if (snap.isPaused) "已暫停" else "播放中", snap)
+                }
+            }
+        }
+    }
+
+    private fun stopOsdRefreshTicker() {
+        osdRefreshJob?.cancel()
+        osdRefreshJob = null
+    }
+
+    private fun showPlayerOsd(stateLabel: String, snapshot: VodPlaybackSnapshot) {
+        osdHideJob?.cancel()
+        renderOsdSnapshot(stateLabel, snapshot)
+        binding.playerOsdBar.alpha = 1f
+        binding.playerOsdBar.visibility = View.VISIBLE
+        if (binding.playerTopBar.visibility != View.VISIBLE) {
+            scheduleOsdAutoHide()
+        }
+    }
+
+    private fun renderOsdSnapshot(stateLabel: String, snapshot: VodPlaybackSnapshot) {
+        binding.tvOsdState.text = stateLabel
+        binding.tvOsdTime.text = snapshot.formattedTime()
+        binding.btnOsdPlayPause.setText(if (snapshot.isPaused) R.string.vod_play else R.string.vod_pause)
+        if (snapshot.durationSec > 0) {
+            lastOsdDurationSec = snapshot.durationSec
+            binding.sbOsdProgress.visibility = View.VISIBLE
+            if (binding.sbOsdProgress.max != snapshot.durationSec) {
+                binding.sbOsdProgress.max = snapshot.durationSec
+            }
+            binding.sbOsdProgress.keyProgressIncrement = 10.coerceAtMost(snapshot.durationSec)
+            if (!isUserDraggingSeekBar) {
+                binding.sbOsdProgress.progress = snapshot.currentSec.coerceIn(0, snapshot.durationSec)
+            }
+        } else {
+            lastOsdDurationSec = 0
+            binding.sbOsdProgress.visibility = View.GONE
+        }
+    }
+
+    private fun scheduleOsdAutoHide() {
+        osdHideJob?.cancel()
         osdHideJob = lifecycleScope.launch {
             delay(2600L)
-            hidePlayerOsd()
+            if (!isUserDraggingSeekBar &&
+                remoteSeekCommitJob?.isActive != true &&
+                binding.playerTopBar.visibility != View.VISIBLE
+            ) {
+                hidePlayerOsd()
+            }
         }
     }
 
     private fun hidePlayerOsd() {
         osdHideJob?.cancel()
+        stopOsdRefreshTicker()
         if (binding.playerOsdBar.visibility == View.VISIBLE) {
             binding.playerOsdBar.visibility = View.GONE
         }
@@ -2256,6 +2458,7 @@ class VodBrowser : AppCompatActivity() {
         prefetchNextEpJob?.cancel()
         autoNextJob?.cancel()
         hideControlsJob?.cancel()
+        cancelRemoteScrub()
         hidePlayerStatusPill()
         hidePlayerOsd()
         closePlayerDrawers()
@@ -2371,8 +2574,9 @@ class VodBrowser : AppCompatActivity() {
             val drawersClosed = binding.playerSourceDrawer.visibility != View.VISIBLE &&
                 binding.playerEpisodeDrawer.visibility != View.VISIBLE
             val topBarVisible = binding.playerTopBar.visibility == View.VISIBLE
-            val canTogglePlayWithOk = drawersClosed &&
-                (!topBarVisible || !isDescendantOf(currentFocus, binding.playerTopBar))
+            val focusInControls = isDescendantOf(currentFocus, binding.playerTopBar) ||
+                (topBarVisible && isDescendantOf(currentFocus, binding.playerOsdBar) && currentFocus !== binding.sbOsdProgress)
+            val canTogglePlayWithOk = drawersClosed && (!topBarVisible || !focusInControls)
 
             if (event.action == KeyEvent.ACTION_UP) {
                 when (event.keyCode) {
@@ -2396,14 +2600,15 @@ class VodBrowser : AppCompatActivity() {
                     binding.playerEpisodeDrawer.visibility != View.VISIBLE
                 val topBarVisible = binding.playerTopBar.visibility == View.VISIBLE
                 val overlaysHidden = !topBarVisible && drawersClosed
-                val canTogglePlayWithOk = drawersClosed &&
-                    (!topBarVisible || !isDescendantOf(currentFocus, binding.playerTopBar))
+                val focusInControls = isDescendantOf(currentFocus, binding.playerTopBar) ||
+                    (topBarVisible && isDescendantOf(currentFocus, binding.playerOsdBar) && currentFocus !== binding.sbOsdProgress)
+                val canTogglePlayWithOk = drawersClosed && (!topBarVisible || !focusInControls)
                 when (event.keyCode) {
                     KeyEvent.KEYCODE_MENU -> {
-                        hidePlayerOsd()
                         if (topBarVisible) {
                             hidePlayerControls(showSmallButton = true)
                         } else {
+                            hidePlayerOsd()
                             showPlayerControls()
                             binding.btnPlayerSwitchSource.requestFocus()
                         }
@@ -2435,16 +2640,30 @@ class VodBrowser : AppCompatActivity() {
                         }
                     }
 
-                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                        if (overlaysHidden) {
-                            seekActivePlayerBy(-10, "倒退 10 秒")
+                    KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                        if (drawersClosed) {
+                            stepRemoteScrub(-1)
                             return true
                         }
                     }
 
-                    KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                    KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                        if (drawersClosed) {
+                            stepRemoteScrub(+1)
+                            return true
+                        }
+                    }
+
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
                         if (overlaysHidden) {
-                            seekActivePlayerBy(+10, "快轉 10 秒")
+                            stepRemoteScrub(-1)
+                            return true
+                        }
+                    }
+
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        if (overlaysHidden) {
+                            stepRemoteScrub(+1)
                             return true
                         }
                     }
@@ -2676,6 +2895,8 @@ class VodBrowser : AppCompatActivity() {
         hideControlsJob?.cancel()
         statusPillHideJob?.cancel()
         osdHideJob?.cancel()
+        osdRefreshJob?.cancel()
+        remoteSeekCommitJob?.cancel()
         backgroundWarmupJob?.cancel()
         splashDismissJob?.cancel()
         dismissManagedDialog()

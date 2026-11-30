@@ -89,7 +89,11 @@
     <string name="vod_search_history_title">最近搜尋紀錄</string>
     <string name="vod_search_history_empty">尚無搜尋紀錄</string>
     <string name="vod_search_history_clear">清除搜尋紀錄</string>
-    <string name="vod_player_osd_hint">OK 暫停／播放 · 左右 快進退 10 秒 · 上 選單 · 下 切換來源</string>
+    <string name="vod_player_osd_hint">OK 暫停／播放 · 左右 快進退（連按加速）· 上 選單 · 下 切換來源 · CH± 上下集</string>
+    <string name="vod_seek_back_10">-10s</string>
+    <string name="vod_seek_fwd_10">+10s</string>
+    <string name="vod_pause">暫停</string>
+    <string name="vod_play">播放</string>
     <string name="vod_year_all">全部年份</string>
     <string name="vod_year_all_short">全部</string>
     <string name="vod_year_section_label">年份</string>

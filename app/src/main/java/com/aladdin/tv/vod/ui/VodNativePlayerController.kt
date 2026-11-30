@@ -200,6 +200,25 @@ class VodNativePlayerController(
         )
     }
 
+    fun seekTo(targetSeconds: Int, onSnapshot: ((VodPlaybackSnapshot) -> Unit)? = null) {
+        val exo = player ?: return
+        val durMs = exo.duration
+        val rawTarget = targetSeconds.coerceAtLeast(0) * 1000L
+        val nextMs = if (durMs > 0L) {
+            rawTarget.coerceIn(0L, (durMs - 1000L).coerceAtLeast(0L))
+        } else {
+            rawTarget
+        }
+        exo.seekTo(nextMs)
+        onSnapshot?.invoke(
+            VodPlaybackSnapshot(
+                isPaused = !exo.playWhenReady,
+                currentSec = (nextMs / 1000L).toInt(),
+                durationSec = if (durMs > 0L) (durMs / 1000L).toInt() else 0,
+            )
+        )
+    }
+
     fun setPlaybackRate(rate: Float) {
         playbackRate = rate.coerceIn(0.5f, 2.5f)
         player?.playbackParameters = PlaybackParameters(playbackRate)
