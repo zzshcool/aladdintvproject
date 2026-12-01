@@ -3,6 +3,7 @@ package com.aladdin.tv.vod.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.widget.ArrayAdapter
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -18,8 +19,10 @@ import com.aladdin.tv.vod.model.VodSite
 import com.aladdin.tv.vod.model.VodThemeMode
 import com.aladdin.tv.vod.model.VodUiMode
 import com.aladdin.tv.vod.update.VodUpdateController
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
@@ -44,6 +47,7 @@ class VodSettingsController(
     private val onRecordsChanged: () -> Unit,
 ) {
     private var healthProbeJob: Job? = null
+    private var cacheSizeJob: Job? = null
 
     fun showSettingsMenu() {
         val themeLabel = when (repository.getThemeMode()) {
@@ -68,22 +72,22 @@ class VodSettingsController(
         } else {
             activity.getString(R.string.vod_settings_item_update, updateController.getVersionSummaryText())
         }
-        val cacheSizeLabel = formatCacheSize(cacheSizeBytesProvider())
 
-        val items = arrayOf(
+        val items = mutableListOf(
             activity.getString(R.string.vod_settings_item_theme, themeLabel),
             activity.getString(R.string.vod_settings_item_ui_mode, uiLabel),
             activity.getString(R.string.vod_settings_item_health, buildHealthSummaryText()),
             activity.getString(R.string.vod_settings_item_warmup, warmupSummaryProvider()),
             updateLabel,
             activity.getString(R.string.vod_settings_item_backup),
-            activity.getString(R.string.vod_settings_item_clear_cache_sized, cacheSizeLabel),
+            activity.getString(R.string.vod_settings_item_clear_cache_sized, "計算中…"),
             activity.getString(R.string.vod_settings_item_clear_records),
         )
+        val adapter = ArrayAdapter(activity, android.R.layout.select_dialog_item, items)
 
         val settingsDialog = AlertDialog.Builder(activity)
             .setTitle(R.string.vod_settings_title)
-            .setItems(items) { _, which ->
+            .setAdapter(adapter) { _, which ->
                 when (which) {
                     0 -> showThemeModeDialog()
                     1 -> showUiModeDialog()
@@ -118,11 +122,25 @@ class VodSettingsController(
             }
             .setNegativeButton(R.string.vod_close, null)
             .create()
+
+        settingsDialog.setOnDismissListener {
+            cacheSizeJob?.cancel()
+        }
         showManagedDialog(settingsDialog)
+
+        cacheSizeJob?.cancel()
+        cacheSizeJob = activity.lifecycleScope.launch {
+            val sizeBytes = withContext(Dispatchers.IO) { cacheSizeBytesProvider() }
+            if (settingsDialog.isShowing) {
+                items[6] = activity.getString(R.string.vod_settings_item_clear_cache_sized, formatCacheSize(sizeBytes))
+                adapter.notifyDataSetChanged()
+            }
+        }
     }
 
     fun onDestroy() {
         healthProbeJob?.cancel()
+        cacheSizeJob?.cancel()
     }
 
     private fun buildHealthSummaryText(): String {
@@ -145,7 +163,10 @@ class VodSettingsController(
             setLineSpacing(0f, 1.3f)
             text = formatSiteHealthReport(repository.healthMonitor.getAllRecords(), probing = autoStartProbe)
         }
-        val scroll = ScrollView(activity).apply { addView(messageView) }
+        val scroll = ScrollView(activity).apply {
+            isFocusable = true
+            addView(messageView)
+        }
 
         val dialog = AlertDialog.Builder(activity)
             .setTitle(R.string.vod_health_dialog_title)
@@ -181,9 +202,11 @@ class VodSettingsController(
         }
 
         dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+            val probeBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            probeBtn?.setOnClickListener {
                 triggerProbe()
             }
+            probeBtn?.post { probeBtn.requestFocus() }
             if (autoStartProbe) {
                 triggerProbe()
             }

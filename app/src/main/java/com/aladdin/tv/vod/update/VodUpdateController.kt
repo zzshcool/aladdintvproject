@@ -125,6 +125,8 @@ class VodUpdateController(
             val btnCheck = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
             val btnCopy = dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
             btnCheck.setTextColor(ContextCompat.getColor(activity, R.color.vod_accent))
+            // TV Box 優先聚焦「立即檢查更新」，避免一打開視窗就跳出虛擬鍵盤擋住按鈕
+            btnCheck.post { btnCheck.requestFocus() }
 
             btnCopy.setOnClickListener {
                 copyTemplateToClipboard()

@@ -101,7 +101,7 @@ class VodImageLoader(
             memoryCache.get(url)?.takeIf { !it.isRecycled }?.let { return@synchronized it }
 
             val file = File(diskFolder, key)
-            val bytes = if (file.isFile && file.length() > 0L) {
+            val diskBytes = if (file.isFile && file.length() > 0L) {
                 val now = System.currentTimeMillis()
                 if (now - file.lastModified() >= touchIntervalMs) {
                     runCatching { file.setLastModified(now) }
@@ -109,17 +109,22 @@ class VodImageLoader(
                 runCatching { file.readBytes() }.getOrNull()
             } else {
                 null
-            } ?: run {
-                val fetched = runCatching { httpClient.fetchBytes(url, referer) }.getOrNull()
-                    ?: return@synchronized null
-                saveToDisk(file, fetched)
-                fetched
+            }
+            if (diskBytes != null) {
+                val cachedBitmap = decodeSampledBitmap(diskBytes, reqWidth, reqHeight)
+                if (cachedBitmap != null) {
+                    memoryCache.put(url, cachedBitmap)
+                    return@synchronized cachedBitmap
+                }
+                // 磁碟快取若為舊版寫入的損壞檔或錯誤頁，立即清除並重抓
+                runCatching { file.delete() }
             }
 
-            val bitmap = decodeSampledBitmap(bytes, reqWidth, reqHeight)
-            if (bitmap != null) {
-                memoryCache.put(url, bitmap)
-            }
+            val fetched = runCatching { httpClient.fetchBytes(url, referer) }.getOrNull()
+                ?: return@synchronized null
+            val bitmap = decodeSampledBitmap(fetched, reqWidth, reqHeight) ?: return@synchronized null
+            saveToDisk(file, fetched)
+            memoryCache.put(url, bitmap)
             bitmap
         }
     }
@@ -142,8 +147,16 @@ class VodImageLoader(
                 return
             }
             val fetched = runCatching { httpClient.fetchBytes(url, referer) }.getOrNull() ?: return
+            if (!isDecodableImageBounds(fetched)) return
             saveToDisk(file, fetched)
         }
+    }
+
+    private fun isDecodableImageBounds(bytes: ByteArray): Boolean {
+        if (bytes.size < 12) return false
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds) }
+        return bounds.outWidth > 0 && bounds.outHeight > 0
     }
 
     private fun decodeSampledBitmap(bytes: ByteArray, reqWidth: Int, reqHeight: Int): Bitmap? {
@@ -213,9 +226,15 @@ class VodImageLoader(
         memoryCache.evictAll()
     }
 
+    fun clearDiskOnly() {
+        runCatching {
+            diskFolder.listFiles()?.forEach { it.delete() }
+        }
+    }
+
     fun clear() {
         memoryCache.evictAll()
-        diskFolder.listFiles()?.forEach { it.delete() }
+        clearDiskOnly()
     }
 
     private fun sha256(input: String): String =

@@ -218,7 +218,7 @@
                 <TextView android:id="@+id/tvOsdTime" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#F5F5F7" android:textSize="13sp" android:textStyle="bold" />
             </LinearLayout>
 
-            <SeekBar android:id="@+id/sbOsdProgress" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:focusable="true" android:max="1000" android:progressBackgroundTint="#4A5568" android:progressTint="#E5A93C" android:splitTrack="false" android:thumbTint="#E5A93C" />
+            <SeekBar android:id="@+id/sbOsdProgress" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:background="@drawable/bg_vod_seekbar_focus" android:focusable="true" android:max="1000" android:paddingVertical="6dp" android:progressBackgroundTint="#4A5568" android:progressTint="#E5A93C" android:splitTrack="false" android:thumbTint="#E5A93C" />
 
             <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:text="@string/vod_player_osd_hint" android:textColor="#9AA3B5" android:textSize="11sp" />
         </LinearLayout>

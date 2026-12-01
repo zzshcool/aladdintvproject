@@ -14,8 +14,8 @@ android {
         // target-SDK migration is validated on devices; AGP 8.5 supports SDK 34.
         //noinspection OldTargetApi
         targetSdk = 34
-        versionCode = 5
-        versionName = "1.1.2"
+        versionCode = 7
+        versionName = "1.1.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

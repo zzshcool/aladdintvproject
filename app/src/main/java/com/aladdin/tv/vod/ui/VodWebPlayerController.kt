@@ -91,6 +91,7 @@ class VodWebPlayerController(
 
     private var currentSite: VodSite? = null
     private var originalPageUrl: String? = null
+    @Volatile
     private var currentLoadedUrl: String? = null
     private var unwrappedIframeHost: String? = null
     private var isUnwrappedIframe: Boolean = false
@@ -268,9 +269,15 @@ class VodWebPlayerController(
         webView?.isFocusableInTouchMode = focusable
     }
 
-    fun seekTo(targetSeconds: Int, onSnapshot: ((VodPlaybackSnapshot) -> Unit)? = null) {
+    fun seekTo(
+        targetSeconds: Int,
+        skipNearEnd: Boolean = false,
+        onSnapshot: ((VodPlaybackSnapshot) -> Unit)? = null,
+    ) {
         val web = webView ?: return
         val safeSec = targetSeconds.coerceAtLeast(0)
+        val skipGuard = if (skipNearEnd) "if (hasDur && $safeSec >= dur - 15) return '';" else ""
+        val maxTailMargin = if (skipNearEnd) 5 else 2
         val script = """
             (() => {
                 const findVideo = (doc) => {
@@ -289,8 +296,8 @@ class VodWebPlayerController(
                 if (!v || !isFinite(v.currentTime)) return '';
                 const hasDur = isFinite(v.duration) && v.duration > 0;
                 const dur = hasDur ? v.duration : ($safeSec + 3600);
-                if (hasDur && $safeSec >= dur - 15) return '';
-                const next = Math.max(0, Math.min(dur - 5, $safeSec));
+                $skipGuard
+                const next = Math.max(0, Math.min(Math.max(0, dur - $maxTailMargin), $safeSec));
                 v.currentTime = next;
                 return JSON.stringify({
                     paused: !!v.paused,
@@ -1380,7 +1387,7 @@ class VodWebPlayerController(
                 val resumeSec = pendingResumeSec
                 pendingResumeSec = 0
                 if (resumeSec >= 15) {
-                    seekTo(resumeSec) { snap ->
+                    seekTo(resumeSec, skipNearEnd = true) { snap ->
                         if (snap.currentSec >= 10) {
                             onPlaybackResumed(snap.currentSec)
                         }

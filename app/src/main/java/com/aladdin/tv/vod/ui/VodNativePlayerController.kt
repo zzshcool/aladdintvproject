@@ -8,6 +8,8 @@ import android.util.Log
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
@@ -40,6 +42,7 @@ class VodNativePlayerController(
     private val onPlaybackResumed: (Int) -> Unit,
     private val onPlaybackError: (reason: String) -> Unit,
     private val onSurfaceTapped: () -> Unit,
+    private val onBufferingChanged: (Boolean) -> Unit = {},
 ) {
     companion object {
         private const val TAG = "AladdinNativePlayer"
@@ -59,6 +62,7 @@ class VodNativePlayerController(
     private var pendingResumeSec: Int = 0
     private var playbackConfirmed: Boolean = false
     private var endedNotified: Boolean = false
+    private var wasPlayingBeforePause: Boolean = false
     private var progressRunnable: Runnable? = null
     private var startupTimeoutRunnable: Runnable? = null
 
@@ -80,6 +84,7 @@ class VodNativePlayerController(
         pendingResumeSec = resumePositionSec.coerceAtLeast(0)
         playbackConfirmed = false
         endedNotified = false
+        wasPlayingBeforePause = false
         isActive = true
 
         val headers = HashMap<String, String>().apply {
@@ -100,10 +105,17 @@ class VodNativePlayerController(
             )
             .build()
 
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+
         val exo = try {
             ExoPlayer.Builder(context)
                 .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
                 .setLoadControl(loadControl)
+                .setAudioAttributes(audioAttributes, true)
+                .setHandleAudioBecomingNoisy(true)
                 .build()
         } catch (err: Throwable) {
             Log.e(TAG, "Failed to initialize ExoPlayer", err)
@@ -125,7 +137,14 @@ class VodNativePlayerController(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (token != playbackToken) return
                 when (playbackState) {
+                    Player.STATE_BUFFERING -> {
+                        if (playbackConfirmed) {
+                            onBufferingChanged(true)
+                        }
+                    }
+
                     Player.STATE_READY -> {
+                        onBufferingChanged(false)
                         if (!playbackConfirmed) {
                             playbackConfirmed = true
                             stopStartupTimeout()
@@ -142,6 +161,7 @@ class VodNativePlayerController(
                     }
 
                     Player.STATE_ENDED -> {
+                        onBufferingChanged(false)
                         if (!endedNotified) {
                             endedNotified = true
                             stopTimers()
@@ -150,12 +170,17 @@ class VodNativePlayerController(
                             onPlaybackEnded()
                         }
                     }
+
+                    Player.STATE_IDLE -> {
+                        onBufferingChanged(false)
+                    }
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
                 if (token != playbackToken) return
                 Log.w(TAG, "ExoPlayer error code=${error.errorCodeName} msg=${error.message}")
+                onBufferingChanged(false)
                 stopTimers()
                 val msg = error.errorCodeName.ifBlank { "原生解碼異常" }
                 onPlaybackError(msg)
@@ -247,11 +272,17 @@ class VodNativePlayerController(
 
     fun onPause() {
         stopTimers()
-        player?.pause()
+        val exo = player
+        wasPlayingBeforePause = isActive && exo != null && exo.playWhenReady && !endedNotified
+        exo?.pause()
     }
 
     fun onResume() {
         if (isActive && playbackConfirmed && !endedNotified) {
+            if (wasPlayingBeforePause) {
+                wasPlayingBeforePause = false
+                player?.play()
+            }
             startProgressTicker(playbackToken)
         }
     }
@@ -262,6 +293,8 @@ class VodNativePlayerController(
         isActive = false
         playbackConfirmed = false
         endedNotified = false
+        wasPlayingBeforePause = false
+        onBufferingChanged(false)
         releasePlayerOnly()
         playerView?.player = null
     }

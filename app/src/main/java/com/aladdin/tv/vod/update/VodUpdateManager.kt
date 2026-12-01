@@ -2,6 +2,7 @@ package com.aladdin.tv.vod.update
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -659,10 +660,15 @@ class VodUpdateManager(private val context: Context) {
     @Suppress("DEPRECATION")
     private fun verifyDownloadedApkArchive(apkFile: File) {
         val pm = appContext.packageManager
-        val archiveInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(0L))
+        val sigFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
         } else {
-            pm.getPackageArchiveInfo(apkFile.absolutePath, 0)
+            PackageManager.GET_SIGNATURES
+        }
+        val archiveInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(sigFlag.toLong()))
+        } else {
+            pm.getPackageArchiveInfo(apkFile.absolutePath, sigFlag)
         }
         if (archiveInfo == null) {
             apkFile.delete()
@@ -678,6 +684,44 @@ class VodUpdateManager(private val context: Context) {
             apkFile.delete()
             throw IOException("APK 版本號（$archiveVersionCode）低於目前安裝版本（$currentVersionCode），已中止安裝")
         }
+        val archiveSigs = extractSignatureSha256Set(archiveInfo)
+        if (archiveSigs.isEmpty()) {
+            apkFile.delete()
+            throw IOException("下載的 APK 缺少有效簽章憑證，已中止安裝")
+        }
+        val installedInfo = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(appContext.packageName, PackageManager.PackageInfoFlags.of(sigFlag.toLong()))
+            } else {
+                pm.getPackageInfo(appContext.packageName, sigFlag)
+            }
+        }.getOrNull()
+        val installedSigs = installedInfo?.let(::extractSignatureSha256Set).orEmpty()
+        if (installedSigs.isNotEmpty() && installedSigs.intersect(archiveSigs).isEmpty()) {
+            apkFile.delete()
+            throw IOException("APK 簽章憑證與目前安裝版本不一致，已中止安裝")
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractSignatureSha256Set(pkgInfo: PackageInfo): Set<String> {
+        val rawSigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val info = pkgInfo.signingInfo
+            when {
+                info == null -> null
+                info.hasMultipleSigners() -> info.apkContentsSigners
+                else -> info.signingCertificateHistory
+            }
+        } else {
+            pkgInfo.signatures
+        } ?: return emptySet()
+
+        val md = MessageDigest.getInstance("SHA-256")
+        return rawSigs.mapNotNull { sig ->
+            runCatching {
+                md.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+            }.getOrNull()
+        }.toSet()
     }
 
     private fun isValidApkZipHeader(file: File): Boolean {

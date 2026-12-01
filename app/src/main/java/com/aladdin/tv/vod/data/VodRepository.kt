@@ -63,6 +63,9 @@ class VodRepository(
     val healthMonitor = VodSiteHealthMonitor(context)
 
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val userDataLock = Any()
+    private var favoritesCache: List<VodFavoriteItem>? = null
+    private var watchHistoryCache: List<VodWatchHistoryItem>? = null
     private val catalogMemoryCache = ConcurrentHashMap<String, MemoryCatalogEntry>()
     private val dynamicPlaySourceCache = ConcurrentHashMap<String, CachedPlaySources>()
     private val dynamicSourceTtlMs = TimeUnit.MINUTES.toMillis(15)
@@ -538,32 +541,43 @@ class VodRepository(
 
     // ==================== 我的收藏 ====================
 
-    fun getFavorites(): List<VodFavoriteItem> {
-        val raw = prefs.getString(favoritesKey, null) ?: return emptyList()
-        val array = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
-        val items = mutableListOf<VodFavoriteItem>()
-        for (i in 0 until array.length()) {
-            val obj = array.optJSONObject(i) ?: continue
-            val detailUrl = obj.optString("detailUrl", "")
-            if (detailUrl.isEmpty()) continue
-            items.add(
-                VodFavoriteItem(
-                    siteId = obj.optString("siteId", ""),
-                    showTitle = obj.optString("showTitle", ""),
-                    detailUrl = detailUrl,
-                    posterUrl = obj.optString("posterUrl", ""),
-                    remark = obj.optString("remark", ""),
-                    savedAt = obj.optLong("savedAt", 0L),
-                )
-            )
+    fun getFavorites(): List<VodFavoriteItem> = synchronized(userDataLock) {
+        favoritesCache?.let { return it }
+        val raw = prefs.getString(favoritesKey, null)
+        val loaded = if (raw.isNullOrEmpty()) {
+            emptyList()
+        } else {
+            val array = runCatching { JSONArray(raw) }.getOrNull()
+            if (array == null) {
+                emptyList()
+            } else {
+                val items = ArrayList<VodFavoriteItem>(array.length())
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val detailUrl = obj.optString("detailUrl", "")
+                    if (detailUrl.isEmpty()) continue
+                    items.add(
+                        VodFavoriteItem(
+                            siteId = obj.optString("siteId", ""),
+                            showTitle = obj.optString("showTitle", ""),
+                            detailUrl = detailUrl,
+                            posterUrl = obj.optString("posterUrl", ""),
+                            remark = obj.optString("remark", ""),
+                            savedAt = obj.optLong("savedAt", 0L),
+                        )
+                    )
+                }
+                items.sortedByDescending { it.savedAt }
+            }
         }
-        return items.sortedByDescending { it.savedAt }
+        favoritesCache = loaded
+        loaded
     }
 
     fun isFavorite(detailUrl: String): Boolean =
         getFavorites().any { it.detailUrl == detailUrl }
 
-    fun toggleFavorite(detail: VodDetail): Boolean {
+    fun toggleFavorite(detail: VodDetail): Boolean = synchronized(userDataLock) {
         val current = getFavorites().toMutableList()
         val existingIdx = current.indexOfFirst { it.detailUrl == detail.detailUrl }
         val nowFavorite: Boolean
@@ -584,11 +598,12 @@ class VodRepository(
             )
             nowFavorite = true
         }
-        saveFavorites(current.take(maxFavoritesCount))
-        return nowFavorite
+        saveFavoritesLocked(current.take(maxFavoritesCount))
+        nowFavorite
     }
 
-    private fun saveFavorites(list: List<VodFavoriteItem>) {
+    private fun saveFavoritesLocked(list: List<VodFavoriteItem>) {
+        favoritesCache = list
         val array = JSONArray()
         for (item in list) {
             array.put(
@@ -607,35 +622,46 @@ class VodRepository(
 
     // ==================== 觀看紀錄與續播進度 ====================
 
-    fun getWatchHistory(): List<VodWatchHistoryItem> {
-        val raw = prefs.getString(historyKey, null) ?: return emptyList()
-        val array = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
-        val items = mutableListOf<VodWatchHistoryItem>()
-        for (i in 0 until array.length()) {
-            val obj = array.optJSONObject(i) ?: continue
-            val detailUrl = obj.optString("detailUrl", "")
-            val playUrl = obj.optString("playUrl", "")
-            if (detailUrl.isEmpty() || playUrl.isEmpty()) continue
-            items.add(
-                VodWatchHistoryItem(
-                    siteId = obj.optString("siteId", ""),
-                    showTitle = obj.optString("showTitle", ""),
-                    detailUrl = detailUrl,
-                    posterUrl = obj.optString("posterUrl", ""),
-                    episodeTitle = obj.optString("episodeTitle", ""),
-                    playUrl = playUrl,
-                    sourceName = obj.optString("sourceName", ""),
-                    cookieSid = obj.optString("cookieSid", ""),
-                    updatedAt = obj.optLong("updatedAt", 0L),
-                    positionSec = obj.optInt("positionSec", 0).coerceAtLeast(0),
-                    durationSec = obj.optInt("durationSec", 0).coerceAtLeast(0),
-                )
-            )
+    fun getWatchHistory(): List<VodWatchHistoryItem> = synchronized(userDataLock) {
+        watchHistoryCache?.let { return it }
+        val raw = prefs.getString(historyKey, null)
+        val loaded = if (raw.isNullOrEmpty()) {
+            emptyList()
+        } else {
+            val array = runCatching { JSONArray(raw) }.getOrNull()
+            if (array == null) {
+                emptyList()
+            } else {
+                val items = ArrayList<VodWatchHistoryItem>(array.length())
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val detailUrl = obj.optString("detailUrl", "")
+                    val playUrl = obj.optString("playUrl", "")
+                    if (detailUrl.isEmpty() || playUrl.isEmpty()) continue
+                    items.add(
+                        VodWatchHistoryItem(
+                            siteId = obj.optString("siteId", ""),
+                            showTitle = obj.optString("showTitle", ""),
+                            detailUrl = detailUrl,
+                            posterUrl = obj.optString("posterUrl", ""),
+                            episodeTitle = obj.optString("episodeTitle", ""),
+                            playUrl = playUrl,
+                            sourceName = obj.optString("sourceName", ""),
+                            cookieSid = obj.optString("cookieSid", ""),
+                            updatedAt = obj.optLong("updatedAt", 0L),
+                            positionSec = obj.optInt("positionSec", 0).coerceAtLeast(0),
+                            durationSec = obj.optInt("durationSec", 0).coerceAtLeast(0),
+                        )
+                    )
+                }
+                items.sortedByDescending { it.updatedAt }
+            }
         }
-        return items.sortedByDescending { it.updatedAt }
+        watchHistoryCache = loaded
+        loaded
     }
 
-    fun recordWatchHistory(entry: VodWatchHistoryItem) {
+    fun recordWatchHistory(entry: VodWatchHistoryItem) = synchronized(userDataLock) {
         val existingList = getWatchHistory()
         val prevSameEp = existingList.firstOrNull {
             it.detailUrl == entry.detailUrl && it.playUrl == entry.playUrl
@@ -649,27 +675,30 @@ class VodRepository(
             .filterNot { it.detailUrl == entry.detailUrl }
             .toMutableList()
         current.add(0, merged)
-        saveWatchHistoryList(current.take(maxHistoryCount))
+        saveWatchHistoryListLocked(current.take(maxHistoryCount))
     }
 
     fun updateWatchProgress(detailUrl: String, playUrl: String, positionSec: Int, durationSec: Int) {
         if (detailUrl.isBlank() || playUrl.isBlank() || positionSec < 5) return
-        val list = getWatchHistory().toMutableList()
-        val idx = list.indexOfFirst { it.detailUrl == detailUrl && it.playUrl == playUrl }
-        if (idx < 0) return
-        // 接近片尾（剩餘 <= 15 秒）視為本集已播畢，歸零避免下次重複續播片尾
-        val effectivePos = if (durationSec > 60 && positionSec >= durationSec - 15) 0 else positionSec
-        val old = list[idx]
-        if (old.positionSec == effectivePos && old.durationSec == durationSec) return
-        list[idx] = old.copy(
-            positionSec = effectivePos,
-            durationSec = durationSec.coerceAtLeast(old.durationSec),
-            updatedAt = System.currentTimeMillis(),
-        )
-        saveWatchHistoryList(list)
+        synchronized(userDataLock) {
+            val list = getWatchHistory().toMutableList()
+            val idx = list.indexOfFirst { it.detailUrl == detailUrl && it.playUrl == playUrl }
+            if (idx < 0) return
+            // 接近片尾（剩餘 <= 15 秒）視為本集已播畢，歸零避免下次重複續播片尾
+            val effectivePos = if (durationSec > 60 && positionSec >= durationSec - 15) 0 else positionSec
+            val old = list[idx]
+            if (old.positionSec == effectivePos && old.durationSec == durationSec) return
+            list[idx] = old.copy(
+                positionSec = effectivePos,
+                durationSec = durationSec.coerceAtLeast(old.durationSec),
+                updatedAt = System.currentTimeMillis(),
+            )
+            saveWatchHistoryListLocked(list)
+        }
     }
 
-    private fun saveWatchHistoryList(list: List<VodWatchHistoryItem>) {
+    private fun saveWatchHistoryListLocked(list: List<VodWatchHistoryItem>) {
+        watchHistoryCache = list
         val array = JSONArray()
         for (item in list) {
             array.put(
@@ -691,7 +720,8 @@ class VodRepository(
         prefs.edit().putString(historyKey, array.toString()).apply()
     }
 
-    fun clearWatchHistory() {
+    fun clearWatchHistory() = synchronized(userDataLock) {
+        watchHistoryCache = emptyList()
         prefs.edit().remove(historyKey).apply()
     }
 
@@ -754,77 +784,70 @@ class VodRepository(
         val root = runCatching { JSONObject(rawJson.trim()) }.getOrNull() ?: return null
         if (root.optString("format", "") != "aladdin_vod_backup") return null
 
-        val mergedFavs = LinkedHashMap<String, VodFavoriteItem>()
-        getFavorites().forEach { mergedFavs[it.detailUrl] = it }
-        val favArr = root.optJSONArray("favorites")
-        if (favArr != null) {
-            for (i in 0 until favArr.length()) {
-                val obj = favArr.optJSONObject(i) ?: continue
-                val detailUrl = obj.optString("detailUrl", "").trim()
-                val title = obj.optString("showTitle", "").trim()
-                val siteId = obj.optString("siteId", "").trim()
-                if (detailUrl.isEmpty() || title.isEmpty() || VodSite.fromId(siteId) == null) continue
-                val incoming = VodFavoriteItem(
-                    siteId = siteId,
-                    showTitle = title,
-                    detailUrl = detailUrl,
-                    posterUrl = obj.optString("posterUrl", ""),
-                    remark = obj.optString("remark", ""),
-                    savedAt = obj.optLong("savedAt", System.currentTimeMillis()),
-                )
-                val existing = mergedFavs[detailUrl]
-                if (existing == null || incoming.savedAt > existing.savedAt) {
-                    mergedFavs[detailUrl] = incoming
+        val finalFavs = synchronized(userDataLock) {
+            val mergedFavs = LinkedHashMap<String, VodFavoriteItem>()
+            getFavorites().forEach { mergedFavs[it.detailUrl] = it }
+            val favArr = root.optJSONArray("favorites")
+            if (favArr != null) {
+                for (i in 0 until favArr.length()) {
+                    val obj = favArr.optJSONObject(i) ?: continue
+                    val detailUrl = obj.optString("detailUrl", "").trim()
+                    val title = obj.optString("showTitle", "").trim()
+                    val siteId = obj.optString("siteId", "").trim()
+                    if (detailUrl.isEmpty() || title.isEmpty() || VodSite.fromId(siteId) == null) continue
+                    val incoming = VodFavoriteItem(
+                        siteId = siteId,
+                        showTitle = title,
+                        detailUrl = detailUrl,
+                        posterUrl = obj.optString("posterUrl", ""),
+                        remark = obj.optString("remark", ""),
+                        savedAt = obj.optLong("savedAt", System.currentTimeMillis()),
+                    )
+                    val existing = mergedFavs[detailUrl]
+                    if (existing == null || incoming.savedAt > existing.savedAt) {
+                        mergedFavs[detailUrl] = incoming
+                    }
                 }
             }
+            mergedFavs.values.sortedByDescending { it.savedAt }.take(maxFavoritesCount).also {
+                saveFavoritesLocked(it)
+            }
         }
-        val finalFavs = mergedFavs.values.sortedByDescending { it.savedAt }.take(maxFavoritesCount)
-        val outFavArr = JSONArray()
-        for (item in finalFavs) {
-            outFavArr.put(
-                JSONObject().apply {
-                    put("siteId", item.siteId)
-                    put("showTitle", item.showTitle)
-                    put("detailUrl", item.detailUrl)
-                    put("posterUrl", item.posterUrl)
-                    put("remark", item.remark)
-                    put("savedAt", item.savedAt)
-                }
-            )
-        }
-        prefs.edit().putString(favoritesKey, outFavArr.toString()).apply()
 
-        val mergedHist = LinkedHashMap<String, VodWatchHistoryItem>()
-        getWatchHistory().forEach { mergedHist[it.detailUrl] = it }
-        val histArr = root.optJSONArray("watchHistory")
-        if (histArr != null) {
-            for (i in 0 until histArr.length()) {
-                val obj = histArr.optJSONObject(i) ?: continue
-                val detailUrl = obj.optString("detailUrl", "").trim()
-                val playUrl = obj.optString("playUrl", "").trim()
-                val siteId = obj.optString("siteId", "").trim()
-                if (detailUrl.isEmpty() || playUrl.isEmpty() || VodSite.fromId(siteId) == null) continue
-                val incoming = VodWatchHistoryItem(
-                    siteId = siteId,
-                    showTitle = obj.optString("showTitle", ""),
-                    detailUrl = detailUrl,
-                    posterUrl = obj.optString("posterUrl", ""),
-                    episodeTitle = obj.optString("episodeTitle", ""),
-                    playUrl = playUrl,
-                    sourceName = obj.optString("sourceName", ""),
-                    cookieSid = obj.optString("cookieSid", ""),
-                    updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
-                    positionSec = obj.optInt("positionSec", 0).coerceAtLeast(0),
-                    durationSec = obj.optInt("durationSec", 0).coerceAtLeast(0),
-                )
-                val existing = mergedHist[detailUrl]
-                if (existing == null || incoming.updatedAt > existing.updatedAt) {
-                    mergedHist[detailUrl] = incoming
+        val finalHist = synchronized(userDataLock) {
+            val mergedHist = LinkedHashMap<String, VodWatchHistoryItem>()
+            getWatchHistory().forEach { mergedHist[it.detailUrl] = it }
+            val histArr = root.optJSONArray("watchHistory")
+            if (histArr != null) {
+                for (i in 0 until histArr.length()) {
+                    val obj = histArr.optJSONObject(i) ?: continue
+                    val detailUrl = obj.optString("detailUrl", "").trim()
+                    val playUrl = obj.optString("playUrl", "").trim()
+                    val siteId = obj.optString("siteId", "").trim()
+                    if (detailUrl.isEmpty() || playUrl.isEmpty() || VodSite.fromId(siteId) == null) continue
+                    val incoming = VodWatchHistoryItem(
+                        siteId = siteId,
+                        showTitle = obj.optString("showTitle", ""),
+                        detailUrl = detailUrl,
+                        posterUrl = obj.optString("posterUrl", ""),
+                        episodeTitle = obj.optString("episodeTitle", ""),
+                        playUrl = playUrl,
+                        sourceName = obj.optString("sourceName", ""),
+                        cookieSid = obj.optString("cookieSid", ""),
+                        updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
+                        positionSec = obj.optInt("positionSec", 0).coerceAtLeast(0),
+                        durationSec = obj.optInt("durationSec", 0).coerceAtLeast(0),
+                    )
+                    val existing = mergedHist[detailUrl]
+                    if (existing == null || incoming.updatedAt > existing.updatedAt) {
+                        mergedHist[detailUrl] = incoming
+                    }
                 }
             }
+            mergedHist.values.sortedByDescending { it.updatedAt }.take(maxHistoryCount).also {
+                saveWatchHistoryListLocked(it)
+            }
         }
-        val finalHist = mergedHist.values.sortedByDescending { it.updatedAt }.take(maxHistoryCount)
-        saveWatchHistoryList(finalHist)
 
         val searchArr = root.optJSONArray("searchHistory")
         if (searchArr != null) {

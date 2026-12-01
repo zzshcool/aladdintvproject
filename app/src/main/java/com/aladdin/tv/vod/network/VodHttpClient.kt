@@ -174,6 +174,9 @@ class VodHttpClient(
 
     @Throws(IOException::class)
     private fun executeTextRequest(originUrl: HttpUrl, cookieHeader: String?): String {
+        if (!originUrl.isHttps) {
+            throw IOException("僅允許透過 HTTPS 請求站點頁面")
+        }
         var target = originUrl
         repeat(5) {
             val reqBuilder = Request.Builder()

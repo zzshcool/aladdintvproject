@@ -235,11 +235,28 @@ class VodPosterAdapter(
             holder.tvSiteTag.textSize = 12f
             holder.tvRemark.textSize = 12f
         }
+        holder.itemView.setOnFocusChangeListener { v, hasFocus ->
+            val scale = if (hasFocus) 1.055f else 1.0f
+            v.elevation = if (hasFocus) 12f else 0f
+            v.animate().scaleX(scale).scaleY(scale).setDuration(110).start()
+        }
+        holder.itemView.setOnClickListener {
+            val pos = holder.bindingAdapterPosition
+            if (pos != RecyclerView.NO_POSITION && pos < differ.currentList.size) {
+                onClick(differ.currentList[pos])
+            }
+        }
         return holder
     }
 
     override fun onBindViewHolder(holder: PosterViewHolder, position: Int) {
         val item = differ.currentList[position]
+        val focused = holder.itemView.hasFocus()
+        holder.itemView.animate().cancel()
+        holder.itemView.scaleX = if (focused) 1.055f else 1.0f
+        holder.itemView.scaleY = if (focused) 1.055f else 1.0f
+        holder.itemView.elevation = if (focused) 12f else 0f
+
         holder.tvTitle.text = item.title
         holder.tvSiteTag.text = if (item.totalSiteCount > 1) {
             "${item.site.shortName} · ${item.totalSiteCount}站"
@@ -265,18 +282,6 @@ class VodPosterAdapter(
             url = item.posterUrl,
             referer = item.site.baseUrl + "/",
         )
-
-        holder.itemView.setOnFocusChangeListener { v, hasFocus ->
-            val scale = if (hasFocus) 1.055f else 1.0f
-            v.elevation = if (hasFocus) 12f else 0f
-            v.animate().scaleX(scale).scaleY(scale).setDuration(110).start()
-        }
-        holder.itemView.setOnClickListener {
-            val pos = holder.bindingAdapterPosition
-            if (pos != RecyclerView.NO_POSITION && pos < differ.currentList.size) {
-                onClick(differ.currentList[pos])
-            }
-        }
     }
 
     override fun getItemCount(): Int = differ.currentList.size
