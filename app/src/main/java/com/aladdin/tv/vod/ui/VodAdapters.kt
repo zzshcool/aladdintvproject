@@ -48,8 +48,9 @@ class VodNavRailAdapter(
         val view = LayoutInflater.from(parent.context).inflate(R.layout.item_vod_nav, parent, false) as TextView
         if (tvLargeMode) {
             val d = parent.resources.displayMetrics.density
-            view.layoutParams = view.layoutParams.apply { height = (34f * d).toInt() }
-            view.textSize = 14f
+            view.layoutParams = view.layoutParams.apply { height = (38f * d).toInt() }
+            view.textSize = 17f
+            view.setPadding((12f * d).toInt(), 0, (12f * d).toInt(), 0)
         }
         return NavViewHolder(view)
     }
@@ -104,8 +105,8 @@ class VodYearRailAdapter(
         val view = LayoutInflater.from(parent.context).inflate(R.layout.item_vod_year, parent, false) as TextView
         if (tvLargeMode) {
             val d = parent.resources.displayMetrics.density
-            view.layoutParams = view.layoutParams.apply { height = (30f * d).toInt() }
-            view.textSize = 13f
+            view.layoutParams = view.layoutParams.apply { height = (34f * d).toInt() }
+            view.textSize = 15.5f
         }
         return YearViewHolder(view)
     }
@@ -161,8 +162,9 @@ class VodChipAdapter(
         val view = LayoutInflater.from(parent.context).inflate(R.layout.item_vod_chip, parent, false) as TextView
         if (tvLargeMode) {
             val d = parent.resources.displayMetrics.density
-            view.layoutParams = view.layoutParams.apply { height = (36f * d).toInt() }
-            view.textSize = 14f
+            view.layoutParams = view.layoutParams.apply { height = (38f * d).toInt() }
+            view.textSize = 15f
+            view.setPadding((14f * d).toInt(), 0, (14f * d).toInt(), 0)
         }
         return ChipViewHolder(view)
     }

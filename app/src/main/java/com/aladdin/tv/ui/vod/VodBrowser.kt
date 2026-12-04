@@ -466,19 +466,22 @@ class VodBrowser : AppCompatActivity() {
             binding.btnSearchOpen.visibility = View.GONE
             binding.btnYearFilter.visibility = View.GONE
 
-            val railWidthDp = if (isLargeTvDisplay) 168f else 128f
+            val railWidthDp = if (isLargeTvDisplay) 144f else 124f
             binding.navRail.layoutParams = binding.navRail.layoutParams.apply {
                 width = (railWidthDp * d).toInt()
             }
             if (isLargeTvDisplay) {
-                // 客廳 TV 預留 Overscan 安全邊距與 10-foot 大字體
-                val hPad = (20f * d).toInt()
-                val vPad = (14f * d).toInt()
+                // 客廳 55 吋大螢幕：放大左欄與主標題字體，隱藏冗餘副標騰出下方年份顯示高度
+                binding.tvAppTitle.textSize = 18f
+                binding.tvAppSubtitle.visibility = View.GONE
+                val hPad = (18f * d).toInt()
+                val vPad = (12f * d).toInt()
                 binding.browseContentPane.setPadding(hPad, vPad, hPad, vPad)
                 binding.detailContainer.setPadding(hPad, vPad, hPad, vPad)
-                binding.tvBrowseHeading.textSize = 20f
+                binding.tvBrowseHeading.textSize = 21f
                 binding.tvBrowseStatus.textSize = 14f
             } else {
+                binding.tvAppSubtitle.visibility = View.VISIBLE
                 binding.tvBrowseHeading.textSize = 16f
             }
         } else {
@@ -593,7 +596,7 @@ class VodBrowser : AppCompatActivity() {
             observedMaxYear = candidateYear
         }
         val topYear = maxOf(currentYear, observedMaxYear.coerceAtMost(currentYear + 1))
-        val nextOptions = (0..10).map { (topYear - it).toString() }
+        val nextOptions = (0..5).map { (topYear - it).toString() }
         if (nextOptions == yearOptions) return
 
         yearOptions = nextOptions
@@ -682,7 +685,7 @@ class VodBrowser : AppCompatActivity() {
         binding.rvNavRail.adapter = navRailAdapter
         navRailAdapter.submit(navItems, activeIndex = 1 + VodMainSection.entries.indexOf(selectedSection))
 
-        // TV 模式左側 2 欄快速年份直選（全部 / 2026 / 2025 / 2024...）
+        // TV 模式左側單排直向年份（全部 / 近 6 年），避免 2 欄擁擠與底部裁切
         val yearItems = buildList {
             add(VodChipItem("all", getString(R.string.vod_year_all_short)))
             yearOptions.forEach { add(VodChipItem(it, it)) }
@@ -691,7 +694,7 @@ class VodBrowser : AppCompatActivity() {
             val nextYear = if (item.id == "all") null else item.id
             applyYearSelection(nextYear)
         }
-        binding.rvYearRail.layoutManager = GridLayoutManager(this, 2)
+        binding.rvYearRail.layoutManager = LinearLayoutManager(this)
         binding.rvYearRail.adapter = yearRailAdapter
         yearRailAdapter.submit(yearItems, activeIndex = 0)
 
@@ -956,7 +959,7 @@ class VodBrowser : AppCompatActivity() {
         val cats = VodCategory.entries.filter { it.section == selectedSection }
         activeSubCategories = cats
         val activeIdx = cats.indexOf(selectedCategory).coerceAtLeast(0)
-        subCategoryAdapter.submit(cats.map { VodChipItem(it.id, it.label) }, activeIndex = activeIdx)
+        subCategoryAdapter.submit(cats.map { VodChipItem(it.id, it.shortLabel) }, activeIndex = activeIdx)
         renderYearFilterButton()
     }
 
@@ -1222,8 +1225,9 @@ class VodBrowser : AppCompatActivity() {
     }
 
     private fun buildCategoryTitleWithYear(): String {
+        val base = "${selectedCategory.section.label} · ${selectedCategory.shortLabel}"
         val yr = selectedYear
-        return if (yr.isNullOrBlank()) selectedCategory.label else "${selectedCategory.label} · ${yr}年"
+        return if (yr.isNullOrBlank()) base else "$base · ${yr}年"
     }
 
     private fun loadMoreCatalog() {
@@ -2806,14 +2810,8 @@ class VodBrowser : AppCompatActivity() {
         when (keyCode) {
             KeyEvent.KEYCODE_DPAD_RIGHT -> {
                 val fromNav = binding.rvNavRail.findContainingItemView(focused) != null
-                val yearView = binding.rvYearRail.findContainingItemView(focused)
-                val fromRightYearCol = if (yearView != null) {
-                    val yPos = binding.rvYearRail.getChildAdapterPosition(yearView)
-                    yPos >= 0 && (yPos % 2 == 1 || yPos == yearRailAdapter.itemCount - 1)
-                } else {
-                    false
-                }
-                if ((fromNav || fromRightYearCol) && catalogAdapter.itemCount > 0) {
+                val fromYear = binding.rvYearRail.findContainingItemView(focused) != null
+                if ((fromNav || fromYear) && catalogAdapter.itemCount > 0) {
                     val lm = binding.rvCatalog.layoutManager as? GridLayoutManager ?: return false
                     val firstVis = lm.findFirstVisibleItemPosition().coerceAtLeast(0)
                     val target = binding.rvCatalog.findViewHolderForAdapterPosition(firstVis)?.itemView
@@ -2825,10 +2823,8 @@ class VodBrowser : AppCompatActivity() {
             }
 
             KeyEvent.KEYCODE_DPAD_LEFT -> {
-                val yearView = binding.rvYearRail.findContainingItemView(focused)
-                if (yearView != null) {
-                    val yPos = binding.rvYearRail.getChildAdapterPosition(yearView)
-                    if (yPos >= 0 && yPos % 2 == 0) return true
+                if (binding.rvYearRail.findContainingItemView(focused) != null) {
+                    return true
                 }
                 val itemView = binding.rvCatalog.findContainingItemView(focused)
                 if (itemView != null) {
@@ -2870,7 +2866,7 @@ class VodBrowser : AppCompatActivity() {
                 if (yearView != null) {
                     val yPos = binding.rvYearRail.getChildAdapterPosition(yearView)
                     val yTotal = yearRailAdapter.itemCount
-                    if (yPos >= 0 && yTotal > 0 && yPos / 2 >= (yTotal - 1) / 2) {
+                    if (yPos >= 0 && yTotal > 0 && yPos >= yTotal - 1) {
                         return true
                     }
                 }
@@ -3018,7 +3014,7 @@ class VodBrowser : AppCompatActivity() {
     private fun calculateCatalogColumns(): Int {
         val widthDp = resources.displayMetrics.widthPixels / resources.displayMetrics.density
         return if (isTvUi) {
-            val railDp = if (isLargeTvDisplay) 200f else 150f
+            val railDp = if (isLargeTvDisplay) 164f else 142f
             val cardWidthDp = if (isLargeTvDisplay) 142f else 116f
             val contentWidthDp = (widthDp - railDp).coerceAtLeast(360f)
             (contentWidthDp / cardWidthDp).toInt().coerceIn(4, 6)

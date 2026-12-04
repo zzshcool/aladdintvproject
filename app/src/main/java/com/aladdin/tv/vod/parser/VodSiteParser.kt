@@ -24,7 +24,23 @@ data class SitePageResult(
 object VodSiteParser {
 
     fun supportedSitesFor(category: VodCategory, year: String? = null): List<VodSite> =
-        VodSite.entries.filter { categoryUrl(it, category, year) != null }
+        VodSite.entries.filter { categoryUrls(it, category, year).isNotEmpty() }
+
+    /**
+     * 支援單一站點同分類對應多組標籤網址（例如 aigm.tv 台灣綜藝同時收錄「臺灣」與「台灣」標籤），
+     * 由上層併發抓取、個別快取並依作品網址去重。
+     */
+    fun categoryUrls(site: VodSite, category: VodCategory, year: String? = null): List<String> {
+        val yr = year?.trim()?.takeIf { Regex("""^\d{4}$""").matches(it) }
+        if (site == VodSite.AIGM_TV && category == VodCategory.TW_VARIETY) {
+            val bases = listOf(
+                "https://aigm.tv/show/49-%E8%87%BA%E7%81%A3----------.html",
+                "https://aigm.tv/show/49-%E5%8F%B0%E7%81%A3----------.html",
+            )
+            return if (yr == null) bases else bases.map { it.removeSuffix(".html") + "$yr.html" }
+        }
+        return listOfNotNull(categoryUrl(site, category, year))
+    }
 
     fun categoryUrl(site: VodSite, category: VodCategory, year: String? = null): String? {
         val yr = year?.trim()?.takeIf { Regex("""^\d{4}$""").matches(it) }
@@ -60,8 +76,10 @@ object VodSiteParser {
                         if (yr == null) "https://dramasq.net.tw/vodtype/20.html"
                         else "https://dramasq.net.tw/vodshow/20--time-----desc----.html"
                     VodCategory.TW_VARIETY -> "https://dramasq.net.tw/vodshow/3-%E6%B8%AF%E5%8F%B0-time-----desc----.html"
-                    VodCategory.KR_VARIETY, VodCategory.JP_VARIETY ->
+                    // 站方未區分日本與韓國（僅提供「日韓」合併篩選且逾 9 成為韓綜），移出日本綜藝避免韓綜汙染
+                    VodCategory.KR_VARIETY ->
                         "https://dramasq.net.tw/vodshow/3-%E6%97%A5%E9%9F%A9%2C%E6%97%A5%E9%9F%93-time-----desc----.html"
+                    VodCategory.JP_VARIETY -> return null
                     VodCategory.ALL_VARIETY ->
                         if (yr == null) "https://dramasq.net.tw/vodtype/3.html"
                         else "https://dramasq.net.tw/vodshow/3--time-----desc----.html"
@@ -117,9 +135,9 @@ object VodSiteParser {
                     VodCategory.JP_DRAMA ->
                         if (yr == null) "https://aigm.tv/type/35.html"
                         else "https://aigm.tv/show/35-----------.html"
-                    VodCategory.TW_VARIETY -> "https://aigm.tv/show/49---%E6%B8%AF%E8%87%BA%E7%B6%9C%E8%97%9D--------.html"
-                    VodCategory.KR_VARIETY, VodCategory.JP_VARIETY ->
-                        "https://aigm.tv/show/49---%E6%97%A5%E9%9F%93%E7%B6%9C%E8%97%9D--------.html"
+                    VodCategory.TW_VARIETY -> "https://aigm.tv/show/49-%E8%87%BA%E7%81%A3----------.html"
+                    VodCategory.KR_VARIETY -> "https://aigm.tv/show/49-%E9%9F%93%E5%9C%8B----------.html"
+                    VodCategory.JP_VARIETY -> "https://aigm.tv/show/49-%E6%97%A5%E6%9C%AC----------.html"
                     VodCategory.ALL_VARIETY ->
                         if (yr == null) "https://aigm.tv/type/49.html"
                         else "https://aigm.tv/show/49-----------.html"

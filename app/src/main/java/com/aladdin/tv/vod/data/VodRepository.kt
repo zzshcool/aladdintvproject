@@ -103,13 +103,12 @@ class VodRepository(
         }
 
         val targetSites = if (siteFilter != null) listOf(siteFilter) else VodSite.entries.toList()
-        val siteJobs = targetSites.mapNotNull { site ->
-            val url = VodSiteParser.categoryUrl(site, category, yearFilter) ?: return@mapNotNull null
-            site to url
+        val siteJobs = targetSites.flatMap { site ->
+            VodSiteParser.categoryUrls(site, category, yearFilter).map { url -> site to url }
         }
         if (siteJobs.isEmpty()) return@withContext null
 
-        val orderMap = siteJobs.mapIndexed { idx, pair -> pair.first to idx }.toMap()
+        val orderMap = buildSiteOrderMap(siteJobs)
         val results = ArrayList<Triple<VodSite, SitePageResult, IOException?>>(siteJobs.size)
         var anyMissingOrStale = false
 
@@ -157,9 +156,8 @@ class VodRepository(
             VodSite.entries.toList()
         }
 
-        val allJobs = targetSites.mapNotNull { site ->
-            val url = VodSiteParser.categoryUrl(site, category, yearFilter) ?: return@mapNotNull null
-            site to url
+        val allJobs = targetSites.flatMap { site ->
+            VodSiteParser.categoryUrls(site, category, yearFilter).map { url -> site to url }
         }
 
         if (allJobs.isEmpty()) {
@@ -208,10 +206,12 @@ class VodRepository(
             while (shouldPause() || !healthMonitor.isDeviceOnline()) {
                 delay(500)
             }
-            val siteJobs = VodSite.entries.mapNotNull { site ->
-                if (healthMonitor.isInCooldown(site)) return@mapNotNull null
-                val url = VodSiteParser.categoryUrl(site, category, null) ?: return@mapNotNull null
-                site to url
+            val siteJobs = VodSite.entries.flatMap { site ->
+                if (healthMonitor.isInCooldown(site)) {
+                    emptyList()
+                } else {
+                    VodSiteParser.categoryUrls(site, category, null).map { url -> site to url }
+                }
             }
 
             if (siteJobs.isNotEmpty()) {
@@ -917,7 +917,7 @@ class VodRepository(
         onPartialResult: ((VodCatalogPage) -> Unit)?,
     ): VodCatalogPage = coroutineScope {
         val channel = Channel<Triple<VodSite, SitePageResult, IOException?>>(siteUrls.size)
-        val orderMap = siteUrls.mapIndexed { idx, pair -> pair.first to idx }.toMap()
+        val orderMap = buildSiteOrderMap(siteUrls)
 
         for ((site, url) in siteUrls) {
             launch {
@@ -996,26 +996,50 @@ class VodRepository(
         buildCatalogPage(completedResults, orderMap, deduplicateTitles)
     }
 
+    private fun buildSiteOrderMap(siteUrls: List<Pair<VodSite, String>>): Map<VodSite, Int> {
+        val map = LinkedHashMap<VodSite, Int>()
+        siteUrls.forEachIndexed { idx, (site, _) ->
+            if (!map.containsKey(site)) {
+                map[site] = idx
+            }
+        }
+        return map
+    }
+
     private fun buildCatalogPage(
         results: List<Triple<VodSite, SitePageResult, IOException?>>,
         orderMap: Map<VodSite, Int>,
         deduplicateTitles: Boolean,
     ): VodCatalogPage {
         val ordered = results.sortedBy { orderMap[it.first] ?: Int.MAX_VALUE }
+        val groupedBySite = LinkedHashMap<VodSite, MutableList<Triple<VodSite, SitePageResult, IOException?>>>()
+        for (entry in ordered) {
+            groupedBySite.getOrPut(entry.first) { mutableListOf() }.add(entry)
+        }
+
         val failedSites = mutableListOf<VodSite>()
         val nextPages = LinkedHashMap<VodSite, String>()
         val buckets = mutableListOf<List<VodItem>>()
 
-        for ((site, parsed, error) in ordered) {
-            if (error != null) {
+        for ((site, siteEntries) in groupedBySite) {
+            val succeeded = siteEntries.filter { it.third == null }
+            if (succeeded.isEmpty()) {
                 failedSites.add(site)
-            } else {
-                if (parsed.items.isNotEmpty()) {
-                    buckets.add(parsed.items)
+                continue
+            }
+            val mergedItems = LinkedHashMap<String, VodItem>()
+            for ((_, parsed, _) in succeeded) {
+                for (item in parsed.items) {
+                    if (!mergedItems.containsKey(item.detailUrl)) {
+                        mergedItems[item.detailUrl] = item
+                    }
                 }
-                if (!parsed.nextPageUrl.isNullOrBlank()) {
+                if (!nextPages.containsKey(site) && !parsed.nextPageUrl.isNullOrBlank()) {
                     nextPages[site] = parsed.nextPageUrl
                 }
+            }
+            if (mergedItems.isNotEmpty()) {
+                buckets.add(mergedItems.values.toList())
             }
         }
 

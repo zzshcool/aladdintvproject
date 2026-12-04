@@ -112,17 +112,18 @@ enum class VodMainSection(
 enum class VodCategory(
     val id: String,
     val label: String,
+    val shortLabel: String,
     val section: VodMainSection,
 ) {
-    TW_DRAMA("tw_drama", "台劇", VodMainSection.DRAMA),
-    KR_DRAMA("kr_drama", "韓劇", VodMainSection.DRAMA),
-    JP_DRAMA("jp_drama", "日劇", VodMainSection.DRAMA),
-    TW_VARIETY("tw_variety", "台灣綜藝", VodMainSection.VARIETY),
-    KR_VARIETY("kr_variety", "韓國綜藝", VodMainSection.VARIETY),
-    JP_VARIETY("jp_variety", "日本綜藝", VodMainSection.VARIETY),
-    ALL_VARIETY("all_variety", "綜合綜藝", VodMainSection.VARIETY),
-    JP_ANIME("jp_anime", "日本動畫", VodMainSection.ANIME),
-    ALL_ANIME("all_anime", "全部動畫", VodMainSection.ANIME),
+    TW_DRAMA("tw_drama", "台灣戲劇", "台灣", VodMainSection.DRAMA),
+    KR_DRAMA("kr_drama", "韓國戲劇", "韓國", VodMainSection.DRAMA),
+    JP_DRAMA("jp_drama", "日本戲劇", "日本", VodMainSection.DRAMA),
+    TW_VARIETY("tw_variety", "台灣綜藝", "台灣", VodMainSection.VARIETY),
+    KR_VARIETY("kr_variety", "韓國綜藝", "韓國", VodMainSection.VARIETY),
+    JP_VARIETY("jp_variety", "日本綜藝", "日本", VodMainSection.VARIETY),
+    ALL_VARIETY("all_variety", "綜合綜藝", "綜合", VodMainSection.VARIETY),
+    JP_ANIME("jp_anime", "日本動畫", "日本", VodMainSection.ANIME),
+    ALL_ANIME("all_anime", "全部動畫", "全部", VodMainSection.ANIME),
 }
 
 data class VodItem(
