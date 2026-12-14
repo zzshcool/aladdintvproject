@@ -22,6 +22,17 @@ data class VodChipItem(
     val label: String,
 )
 
+private fun <T> RecyclerView.Adapter<*>.refreshRows(
+    before: List<T>, after: List<T>, selectionChanged: (Int, T) -> Boolean
+) {
+    val shared = minOf(before.size, after.size)
+    for (i in 0 until shared) {
+        if (before[i] != after[i] || selectionChanged(i, after[i])) notifyItemChanged(i)
+    }
+    if (before.size > shared) notifyItemRangeRemoved(shared, before.size - shared)
+    if (after.size > shared) notifyItemRangeInserted(shared, after.size - shared)
+}
+
 class VodNavRailAdapter(
     private val tvLargeMode: Boolean = false,
     private val onSelected: (Int, VodChipItem) -> Unit,
@@ -31,9 +42,11 @@ class VodNavRailAdapter(
     private var selectedIndex: Int = 0
 
     fun submit(list: List<VodChipItem>, activeIndex: Int = 0) {
+        val before = items
+        val previous = selectedIndex
         items = list
         selectedIndex = activeIndex.coerceIn(0, (list.size - 1).coerceAtLeast(0))
-        notifyDataSetChanged()
+        refreshRows(before, list) { i, _ -> (i == previous) != (i == selectedIndex) }
     }
 
     fun setSelectedIndex(index: Int) {
@@ -88,9 +101,11 @@ class VodYearRailAdapter(
     private var selectedIndex: Int = 0
 
     fun submit(list: List<VodChipItem>, activeIndex: Int = 0) {
+        val before = items
+        val previous = selectedIndex
         items = list
         selectedIndex = activeIndex.coerceIn(0, (list.size - 1).coerceAtLeast(0))
-        notifyDataSetChanged()
+        refreshRows(before, list) { i, _ -> (i == previous) != (i == selectedIndex) }
     }
 
     fun setSelectedIndex(index: Int) {
@@ -125,7 +140,6 @@ class VodYearRailAdapter(
         holder.tv.setOnClickListener {
             val pos = holder.bindingAdapterPosition
             if (pos != RecyclerView.NO_POSITION) {
-                setSelectedIndex(pos)
                 onSelected(pos, items[pos])
             }
         }
@@ -145,9 +159,11 @@ class VodChipAdapter(
     private var selectedIndex: Int = 0
 
     fun submit(list: List<VodChipItem>, activeIndex: Int = 0) {
+        val before = items
+        val previous = selectedIndex
         items = list
         selectedIndex = activeIndex.coerceIn(0, (list.size - 1).coerceAtLeast(0))
-        notifyDataSetChanged()
+        refreshRows(before, list) { i, _ -> (i == previous) != (i == selectedIndex) }
     }
 
     fun setSelectedIndex(index: Int) {
@@ -197,7 +213,7 @@ class VodChipAdapter(
 class VodPosterAdapter(
     private val imageLoader: VodImageLoader,
     private val tvLargeMode: Boolean = false,
-    private val onClick: (VodItem) -> Unit,
+    private val onClick: (VodItem, Int) -> Unit,
 ) : RecyclerView.Adapter<VodPosterAdapter.PosterViewHolder>() {
 
     private val differ = AsyncListDiffer(
@@ -211,23 +227,19 @@ class VodPosterAdapter(
         },
     )
 
+    var submitted: List<VodItem> = emptyList()
+        private set
+
     fun submit(list: List<VodItem>) {
-        differ.submitList(list.toList())
+        submitted = list
+        differ.submitList(list)
     }
 
-    fun append(more: List<VodItem>) {
-        if (more.isEmpty()) return
-        val current = differ.currentList
-        val existingUrls = current.mapTo(HashSet()) { it.detailUrl }
-        val filtered = more.filter { existingUrls.add(it.detailUrl) }
-        if (filtered.isEmpty()) return
-        val combined = ArrayList<VodItem>(current.size + filtered.size)
-        combined.addAll(current)
-        combined.addAll(filtered)
-        differ.submitList(combined)
-    }
+    fun currentCount(): Int = submitted.size
 
-    fun currentCount(): Int = differ.currentList.size
+    fun afterCommit(action: () -> Unit) {
+        differ.submitList(submitted) { action() }
+    }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PosterViewHolder {
         val view = LayoutInflater.from(parent.context).inflate(R.layout.item_vod_card, parent, false)
@@ -245,7 +257,7 @@ class VodPosterAdapter(
         holder.itemView.setOnClickListener {
             val pos = holder.bindingAdapterPosition
             if (pos != RecyclerView.NO_POSITION && pos < differ.currentList.size) {
-                onClick(differ.currentList[pos])
+                onClick(differ.currentList[pos], pos)
             }
         }
         return holder
@@ -269,21 +281,23 @@ class VodPosterAdapter(
             runCatching { Color.parseColor(item.site.badgeColorHex) }.getOrDefault(Color.parseColor("#E5A93C"))
         )
 
-        if (item.remark.isNotBlank()) {
-            holder.tvRemark.visibility = View.VISIBLE
-            holder.tvRemark.text = item.remark
-        } else if (item.regionTag.isNotBlank()) {
-            holder.tvRemark.visibility = View.VISIBLE
-            holder.tvRemark.text = item.regionTag
-        } else {
-            holder.tvRemark.visibility = View.GONE
-        }
+        val remark = com.aladdin.tv.vod.model.VodRules.cardRemark(item)
+        holder.tvRemark.visibility = if (remark.isBlank()) View.GONE else View.VISIBLE
+        holder.tvRemark.text = remark
+        holder.itemView.contentDescription = listOf(item.title, remark, item.totalSiteCount.toString() + " 個來源")
+            .filter { it.isNotBlank() }.joinToString("，")
 
         imageLoader.load(
             imageView = holder.ivPoster,
             url = item.posterUrl,
             referer = item.site.baseUrl + "/",
         )
+    }
+
+    override fun onViewRecycled(holder: PosterViewHolder) {
+        holder.itemView.animate().cancel()
+        imageLoader.load(holder.ivPoster, "")
+        super.onViewRecycled(holder)
     }
 
     override fun getItemCount(): Int = differ.currentList.size
@@ -312,9 +326,11 @@ class VodEpisodeAdapter(
     private var activePlayUrl: String? = null
 
     fun submit(list: List<VodEpisode>, activeUrl: String? = null) {
+        val before = episodes
+        val previous = activePlayUrl
         episodes = list
         activePlayUrl = activeUrl
-        notifyDataSetChanged()
+        refreshRows(before, list) { _, ep -> (ep.playUrl == previous) != (ep.playUrl == activePlayUrl) }
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): EpisodeViewHolder {
@@ -366,9 +382,11 @@ class VodPlaySourceAdapter(
     private var activeIndex: Int = 0
 
     fun submit(list: List<VodPlaySource>, activeIdx: Int) {
+        val before = sources
+        val previous = activeIndex
         sources = list
         activeIndex = activeIdx.coerceIn(0, (list.size - 1).coerceAtLeast(0))
-        notifyDataSetChanged()
+        refreshRows(before, list) { i, _ -> (i == previous) != (i == activeIndex) }
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): SourceViewHolder {

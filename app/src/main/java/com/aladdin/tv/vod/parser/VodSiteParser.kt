@@ -1,5 +1,7 @@
 package com.aladdin.tv.vod.parser
 
+import com.aladdin.tv.vod.model.VodRules
+import com.aladdin.tv.vod.model.VodStats
 import android.os.Build
 import android.text.Html
 import com.aladdin.tv.vod.model.VodCategory
@@ -75,10 +77,8 @@ object VodSiteParser {
                     VodCategory.JP_DRAMA ->
                         if (yr == null) "https://dramasq.net.tw/vodtype/20.html"
                         else "https://dramasq.net.tw/vodshow/20--time-----desc----.html"
-                    VodCategory.TW_VARIETY -> "https://dramasq.net.tw/vodshow/3-%E6%B8%AF%E5%8F%B0-time-----desc----.html"
-                    // 站方未區分日本與韓國（僅提供「日韓」合併篩選且逾 9 成為韓綜），移出日本綜藝避免韓綜汙染
-                    VodCategory.KR_VARIETY ->
-                        "https://dramasq.net.tw/vodshow/3-%E6%97%A5%E9%9F%A9%2C%E6%97%A5%E9%9F%93-time-----desc----.html"
+                    // 港台與日韓混合頁沒有可靠的單國標籤，僅在綜合分類收錄。
+                    VodCategory.TW_VARIETY, VodCategory.KR_VARIETY,
                     VodCategory.JP_VARIETY -> return null
                     VodCategory.ALL_VARIETY ->
                         if (yr == null) "https://dramasq.net.tw/vodtype/3.html"
@@ -179,8 +179,7 @@ object VodSiteParser {
             }
 
             VodSite.CHINAQ_NET -> {
-                if (yr != null) return null
-                when (category) {
+                val base = when (category) {
                     VodCategory.TW_DRAMA -> "https://chinaq.net/vodtype/14.html"
                     VodCategory.KR_DRAMA -> "https://chinaq.net/vodtype/15.html"
                     VodCategory.JP_DRAMA -> "https://chinaq.net/vodtype/20.html"
@@ -191,7 +190,8 @@ object VodSiteParser {
                     VodCategory.JP_ANIME,
                     VodCategory.ALL_ANIME,
                     -> null
-                }
+                } ?: return null
+                if (yr == null) base else "$base?year=$yr"
             }
         }
     }
@@ -209,6 +209,29 @@ object VodSiteParser {
             VodSite.DRAMAQ_XYZ -> "https://dramaq.xyz/search?q=$encoded"
             VodSite.CHINAQ_NET -> "https://chinaq.net/vodsearch/-------------.html?wd=$encoded"
         }
+    }
+
+    private val heading = Regex("""<(?:title|h1)\b[^>]*>([\s\S]*?)</(?:title|h1)>""", RegexOption.IGNORE_CASE)
+    internal fun chinaYearMatches(html: String, year: String): Boolean =
+        heading.findAll(html).any { commonYear4Regex.find(it.groupValues[1])?.value == year }
+
+    private val tagPattern = Regex("""<[^>]+>""")
+    private val updatedLabel = Regex("""(?:更新時間|更新时间|更新日期|更新)\s*[:：]?\s*((?:19|20)\d{2}[-./年]\d{1,2}[-./月]\d{1,2})""")
+    private val releaseLabel = Regex("""(?:首播|上映|發行|发行)\s*[:：]?\s*((?:19|20)\d{2}[-./年]\d{1,2}[-./月]\d{1,2})""")
+    private val ratingLabel = Regex("""(?:評分|评分|豆瓣)\s*[:：]?\s*(\d+(?:\.\d+)?)""")
+    private val viewsLabel = Regex("""(?:人氣|人气|播放量|點擊|点击)\s*[:：]?\s*([\d,.]+)\s*([萬万]?)""")
+    internal fun stats(block: String, score: String = ""): VodStats {
+        val text = block.replace(tagPattern, " ")
+        val views = viewsLabel.find(text)?.groupValues
+        val rating = score.toDoubleOrNull() ?: ratingLabel.find(text)?.groupValues?.get(1)?.toDoubleOrNull()
+        return VodStats(
+            updatedLabel.find(text)?.value?.let(VodRules::dateKey),
+            releaseLabel.find(text)?.value?.let(VodRules::dateKey),
+            views?.get(1)?.replace(",", "")?.toDoubleOrNull()?.let {
+                (it * if (views[2].isEmpty()) 1 else 10000).toLong()
+            },
+            rating?.takeIf { it in 0.0..10.0 },
+        )
     }
 
     fun parseCatalog(site: VodSite, html: String, pageUrl: String): SitePageResult = when (site) {
@@ -330,7 +353,7 @@ object VodSiteParser {
     // ==================== 1. tw.dramaq.io ====================
 
     private val twCardRegex = Regex(
-        """<article\b[^>]*class\s*=\s*"[^"]*\bcard\b[^"]*"[^>]*>([\s\S]*?)</article>""",
+        """<article\b[^>]*class\s*=\s*["'][^"']*\bcard\b[^"']*["'][^>]*>([\s\S]*?)</article>""",
         RegexOption.IGNORE_CASE,
     )
     private val twDetailHrefRegex = Regex("""href\s*=\s*["']((?:https?://tw\.dramaq\.io)?/vod/detail/[^"'#?]+\.html)["']""", RegexOption.IGNORE_CASE)
@@ -349,14 +372,13 @@ object VodSiteParser {
             val block = match.groupValues[1]
             val rawHref = twDetailHrefRegex.find(block)?.groupValues?.get(1) ?: continue
             val detailUrl = resolveUrl(base, rawHref) ?: continue
-            if (!seen.add(detailUrl)) continue
 
             val title = cleanText(
                 twHeadlineRegex.find(block)?.groupValues?.get(1)
-                    ?: commonAltRegex.find(block)?.groupValues?.get(1)
+                    ?: commonAltRegex.find(block)?.groupValues?.get(2)
                     ?: ""
             )
-            if (title.isEmpty()) continue
+            if (title.isEmpty() || !seen.add(detailUrl)) continue
 
             val rawPoster = Regex("""itemprop\s*=\s*"thumbnailUrl"[^>]*content\s*=\s*"([^"]+)"""").find(block)?.groupValues?.get(1)
                 ?: twImgSrcRegex.find(block)?.groupValues?.get(1)
@@ -371,6 +393,7 @@ object VodSiteParser {
                     title = title,
                     detailUrl = detailUrl,
                     posterUrl = posterUrl,
+                    stats = stats(block),
                     remark = remark,
                     regionTag = region,
                 )
@@ -494,7 +517,7 @@ object VodSiteParser {
     // ==================== 2. MacCMS 系（dramasq.net.tw / dramasq.com.tr / chinaq.net） ====================
 
     private val macCardRegex = Regex(
-        """<(?:article|div)\b[^>]*class="[^"]*\bdrama\b[^"]*"[^>]*>\s*<a\b[^>]*href="(/voddetail/[0-9]+\.html)"[^>]*>([\s\S]*?)</a>""",
+        """<(?:article|div)\b[^>]*class\s*=\s*["'][^"']*\bdrama\b[^"']*["'][^>]*>\s*<a\b[^>]*href\s*=\s*["'](/voddetail/[0-9]+\.html)["'][^>]*>([\s\S]*?)</a>""",
         RegexOption.IGNORE_CASE,
     )
     private val trBgImgRegex = Regex("""background-image\s*:\s*url\(\s*['"]?([^'")]+)['"]?\s*\)""", RegexOption.IGNORE_CASE)
@@ -503,21 +526,22 @@ object VodSiteParser {
     private val trTitleRegex = Regex("""<div\s+class="title\s+sizing">([\s\S]*?)</div>""", RegexOption.IGNORE_CASE)
 
     private fun parseMacCmsCatalog(site: VodSite, html: String, pageUrl: String): SitePageResult {
+        val requestedYear = if (site == VodSite.CHINAQ_NET) pageUrl.toHttpUrlOrNull()?.queryParameter("year") else null
+        if (requestedYear != null && !chinaYearMatches(html, requestedYear)) return SitePageResult(emptyList())
         val base = parseBaseUrl(pageUrl, site)
         val items = mutableListOf<VodItem>()
         val seen = HashSet<String>()
 
         for (match in macCardRegex.findAll(html)) {
             val detailUrl = resolveUrl(base, match.groupValues[1]) ?: continue
-            if (!seen.add(detailUrl)) continue
 
             val inner = match.groupValues[2]
             val title = cleanText(
                 trTitleRegex.find(inner)?.groupValues?.get(1)
-                    ?: commonAltRegex.find(inner)?.groupValues?.get(1)
+                    ?: commonAltRegex.find(inner)?.groupValues?.get(2)
                     ?: ""
             )
-            if (title.isEmpty()) continue
+            if (title.isEmpty() || !seen.add(detailUrl)) continue
 
             val rawPoster = trBgImgRegex.find(inner)?.groupValues?.get(1)
                 ?: twImgSrcRegex.find(inner)?.groupValues?.get(1)
@@ -535,6 +559,7 @@ object VodSiteParser {
                     title = title,
                     detailUrl = detailUrl,
                     posterUrl = posterUrl,
+                    stats = stats(inner),
                     remark = remark,
                     regionTag = region,
                 )
@@ -543,7 +568,9 @@ object VodSiteParser {
 
         val nextHref = nextPageCommonRegex.find(html)?.groupValues?.get(1)
         val nextUrl = nextHref?.let { resolveUrl(base, it) }?.takeIf { it != pageUrl }
-        return SitePageResult(items = items, nextPageUrl = nextUrl)
+        val nextWithFilter = if (requestedYear == null) nextUrl else nextUrl?.toHttpUrlOrNull()
+            ?.newBuilder()?.setQueryParameter("year", requestedYear)?.build()?.toString()
+        return SitePageResult(items = items, nextPageUrl = nextWithFilter?.takeIf { it != pageUrl })
     }
 
     private val trSourceSectionRegex = Regex(
@@ -662,13 +689,12 @@ object VodSiteParser {
     // ==================== 3. gimytw.cc (Gimy TV) ====================
 
     private val gimyCardRegex = Regex(
-        """<a\b[^>]*class="[^"]*\bvideo-pic\b[^"]*"[^>]*data-original="([^"]+)"[^>]*href="(/voddetail2/[^"]+\.html)"[^>]*title="([^"]+)"[^>]*>([\s\S]*?)</a>""",
+        """<a\b([^>]*\bclass\s*=\s*["'][^"']*\bvideo-pic\b[^"']*["'][^>]*)>([\s\S]*?)</a>""",
         RegexOption.IGNORE_CASE,
     )
-    private val gimyCardAltRegex = Regex(
-        """<a\b[^>]*class="[^"]*\bvideo-pic\b[^"]*"[^>]*href="(/voddetail2/[^"]+\.html)"[^>]*title="([^"]+)"[^>]*data-original="([^"]+)"[^>]*>([\s\S]*?)</a>""",
-        RegexOption.IGNORE_CASE,
-    )
+    private val gimyHref = Regex("""\shref\s*=\s*["'](/voddetail2/[^"'<>]+\.html)["']""", RegexOption.IGNORE_CASE)
+    private val gimyTitle = Regex("""\stitle\s*=\s*(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE)
+    private val gimyPoster = Regex("""\sdata-original\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
 
     private fun parseGimyTvCatalog(html: String, pageUrl: String): SitePageResult {
         val base = parseBaseUrl(pageUrl, VodSite.GIMY_TV)
@@ -677,9 +703,8 @@ object VodSiteParser {
 
         fun addMatch(rawHref: String, rawTitle: String, rawPoster: String, inner: String) {
             val detailUrl = resolveUrl(base, rawHref) ?: return
-            if (!seen.add(detailUrl)) return
             val title = cleanText(rawTitle).substringBefore('/').trim()
-            if (title.isEmpty()) return
+            if (title.isEmpty() || !seen.add(detailUrl)) return
             val posterUrl = resolveUrl(base, rawPoster).orEmpty()
             val remark = cleanText(gimyNoteRegex.find(inner)?.groupValues?.get(1).orEmpty())
             items.add(
@@ -688,16 +713,17 @@ object VodSiteParser {
                     title = title,
                     detailUrl = detailUrl,
                     posterUrl = posterUrl,
+                    stats = stats(inner),
                     remark = remark,
                 )
             )
         }
 
         for (m in gimyCardRegex.findAll(html)) {
-            addMatch(m.groupValues[2], m.groupValues[3], m.groupValues[1], m.groupValues[4])
-        }
-        for (m in gimyCardAltRegex.findAll(html)) {
-            addMatch(m.groupValues[1], m.groupValues[2], m.groupValues[3], m.groupValues[4])
+            val attrs = m.groupValues[1]
+            val href = gimyHref.find(attrs)?.groupValues?.get(1) ?: continue
+            val title = gimyTitle.find(attrs)?.groupValues ?: continue
+            addMatch(href, title[1].ifBlank { title[2] }, gimyPoster.find(attrs)?.groupValues?.get(1).orEmpty(), m.groupValues[2])
         }
 
         val nextHref = nextPageCommonRegex.find(html)?.groupValues?.get(1)
@@ -784,7 +810,7 @@ object VodSiteParser {
     // ==================== 4. aigm.tv (Gimy 愛劇迷) ====================
 
     private val aigmCardRegex = Regex(
-        """<a\s+class="vc__pic"\s+href="(/play/[^"]+)"[^>]*>([\s\S]*?)</a>\s*<div\s+class="vc__info">\s*<a\s+class="vc__title"[^>]*>([\s\S]*?)</a>([\s\S]*?)</div>""",
+        """<a\b(?=[^>]*\sclass\s*=\s*["']vc__pic["'])[^>]*\shref\s*=\s*["'](/play/[^"']+)["'][^>]*>([\s\S]*?)</a>\s*<div\s+class\s*=\s*["']vc__info["']>\s*<a\s+class\s*=\s*["']vc__title["'][^>]*>([\s\S]*?)</a>([\s\S]*?)</div>""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -795,10 +821,9 @@ object VodSiteParser {
 
         for (match in aigmCardRegex.findAll(html)) {
             val detailUrl = resolveUrl(base, match.groupValues[1]) ?: continue
-            if (!seen.add(detailUrl)) continue
             val picBlock = match.groupValues[2]
             val title = cleanText(match.groupValues[3])
-            if (title.isEmpty()) continue
+            if (title.isEmpty() || !seen.add(detailUrl)) continue
 
             val rawPoster = twImgSrcRegex.find(picBlock)?.groupValues?.get(1).orEmpty()
             val posterUrl = resolveUrl(base, rawPoster).orEmpty()
@@ -811,6 +836,7 @@ object VodSiteParser {
                     title = title,
                     detailUrl = detailUrl,
                     posterUrl = posterUrl,
+                    stats = stats(match.value, remark),
                     remark = remark,
                     regionTag = region,
                 )
@@ -824,7 +850,7 @@ object VodSiteParser {
                 val detailUrl = resolveUrl(base, m.groupValues[1]) ?: continue
                 if (!seen.add(detailUrl)) continue
                 val picBlock = m.groupValues[2]
-                val title = cleanText(commonAltRegex.find(picBlock)?.groupValues?.get(1).orEmpty())
+                val title = cleanText(commonAltRegex.find(picBlock)?.groupValues?.get(2).orEmpty())
                 if (title.isEmpty()) continue
                 val rawPoster = twImgSrcRegex.find(picBlock)?.groupValues?.get(1).orEmpty()
                 val remark = cleanText(aigmScoreRegex.find(picBlock)?.groupValues?.get(1).orEmpty())
@@ -835,6 +861,7 @@ object VodSiteParser {
                         detailUrl = detailUrl,
                         posterUrl = resolveUrl(base, rawPoster).orEmpty(),
                         remark = remark,
+                        stats = stats(picBlock, remark),
                     )
                 )
             }
@@ -930,19 +957,18 @@ object VodSiteParser {
         val items = mutableListOf<VodItem>()
         val seen = HashSet<String>()
 
-        val chunks = html.split("""<div class="card">""")
+        val chunks = html.split(cardStart)
         for (i in 1 until chunks.size) {
             val chunk = chunks[i].take(1600)
             val hrefMatch = xyzCardHrefRegex.find(chunk) ?: continue
             val detailUrl = resolveUrl(base, hrefMatch.groupValues[1]) ?: continue
-            if (!seen.add(detailUrl)) continue
 
             val title = cleanText(
                 xyzCardTitleRegex.find(chunk)?.groupValues?.get(1)
-                    ?: commonAltRegex.find(chunk)?.groupValues?.get(1)
+                    ?: commonAltRegex.find(chunk)?.groupValues?.get(2)
                     ?: ""
             )
-            if (title.isEmpty()) continue
+            if (title.isEmpty() || !seen.add(detailUrl)) continue
 
             val rawImg = twImgSrcRegex.find(chunk)?.groupValues?.get(1).orEmpty()
             val posterUrl = resolveUrl(base, rawImg).orEmpty()
@@ -959,6 +985,7 @@ object VodSiteParser {
                     title = title,
                     detailUrl = detailUrl,
                     posterUrl = posterUrl,
+                    stats = stats(chunk),
                     remark = remark,
                     regionTag = region,
                     year = cleanYear,
@@ -1076,21 +1103,20 @@ object VodSiteParser {
         val items = mutableListOf<VodItem>()
         val seen = HashSet<String>()
 
-        val chunks = html.split("""<div class="card">""")
+        val chunks = html.split(cardStart)
         for (i in 1 until chunks.size) {
             val chunk = chunks[i].take(1400)
             val hrefMatch = dsqIoCardHrefRegex.find(chunk) ?: continue
             val detailPath = hrefMatch.groupValues[1]
             val showId = hrefMatch.groupValues[2]
             val detailUrl = resolveUrl(base, detailPath) ?: continue
-            if (!seen.add(detailUrl)) continue
 
             val rawTitle = dsqIoTitleRegex.find(chunk)?.groupValues?.get(1)
                 ?: dsqIoTxtTitleRegex.find(chunk)?.groupValues?.get(1)
-                ?: commonAltRegex.find(chunk)?.groupValues?.get(1)
+                ?: commonAltRegex.find(chunk)?.groupValues?.get(2)
                 ?: ""
             var title = cleanText(rawTitle)
-            if (title.isEmpty()) continue
+            if (title.isEmpty() || !seen.add(detailUrl)) continue
 
             var yearFromTitle = ""
             val yearSuffix = dsqIoYearSuffixRegex.find(title)
@@ -1115,6 +1141,7 @@ object VodSiteParser {
                     title = title,
                     detailUrl = detailUrl,
                     posterUrl = posterUrl,
+                    stats = stats(chunk),
                     remark = remark,
                     regionTag = genreTag,
                     year = cleanYear,
@@ -1267,28 +1294,30 @@ object VodSiteParser {
     private fun parseBaseUrl(rawUrl: String, site: VodSite): HttpUrl =
         rawUrl.toHttpUrlOrNull() ?: site.baseUrl.toHttpUrl()
 
-    private val commonAltRegex = Regex("""alt\s*=\s*"([^"]+)"""", RegexOption.IGNORE_CASE)
+    private val cardStart = Regex("""<div\b[^>]*\sclass\s*=\s*["']\s*card\s*["'][^>]*>""", RegexOption.IGNORE_CASE)
+    private val commonAltRegex = Regex("""\salt\s*=\s*(["'])(.*?)\1""", RegexOption.IGNORE_CASE)
     private val commonHrefRegex = Regex("""href\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
     private val commonChangeSidRegex = Regex("""changeSid\s*\(\s*['"]([^'"]+)['"]\s*\)""", RegexOption.IGNORE_CASE)
     private val commonHashSidRegex = Regex("""#sid=([0-9]+)""")
     private val commonUrlEpNumRegex = Regex("""-([0-9]+)\.html""")
-    private val commonYear4Regex = Regex("""\b(19|20)\d{2}\b""")
+    private val commonYear4Regex = Regex("""(?<!\d)(19|20)\d{2}(?!\d)""")
     private val commonDigitsRegex = Regex("""[0-9]+""")
     private val commonWhitespaceRegex = Regex("""\s+""")
     private val gimyNoteRegex = Regex("""<span\b[^>]*class="[^"]*\bnote\b[^"]*"[^>]*>([\s\S]*?)</span>""", RegexOption.IGNORE_CASE)
     private val aigmScoreRegex = Regex("""<span\s+class="vc__score">([\s\S]*?)</span>""", RegexOption.IGNORE_CASE)
     private val aigmSubRegex = Regex("""<div\s+class="vc__sub">([\s\S]*?)</div>""", RegexOption.IGNORE_CASE)
-    private val xyzCardHrefRegex = Regex("""<a\s+href="(/(?:tw|kr|jp|cn|us|th|other)/[0-9]+/)"[^>]*>""", RegexOption.IGNORE_CASE)
+    private val xyzCardHrefRegex = Regex("""<a\b[^>]*\shref\s*=\s*["'](/(?:tw|kr|jp|cn|us|th|other)/[0-9]+/)["'][^>]*>""", RegexOption.IGNORE_CASE)
     private val xyzCardTitleRegex = Regex("""<div\s+class="title">([^<]+)</div>""", RegexOption.IGNORE_CASE)
     private val xyzFirstEpRegex = Regex("""<a\s+href="/(?:tw|kr|jp|cn|us|th|other)/[0-9]+/[^"]+\.html"[^>]*>([^<]+)</a>""", RegexOption.IGNORE_CASE)
     private val iconOtherRegex = Regex("""<span\s+class="icon-other">([^<]+)</span>""", RegexOption.IGNORE_CASE)
-    private val dsqIoCardHrefRegex = Regex("""<a\b[^>]*href="(/detail/([0-9]+)\.html)"[^>]*>""", RegexOption.IGNORE_CASE)
+    private val dsqIoCardHrefRegex = Regex("""<a\b[^>]*\shref\s*=\s*["'](/detail/([0-9]+)\.html)["'][^>]*>""", RegexOption.IGNORE_CASE)
     private val dsqIoTitleRegex = Regex("""<div\s+class="title">([\s\S]*?)</div>""", RegexOption.IGNORE_CASE)
     private val dsqIoTxtTitleRegex = Regex("""<div\s+class="title\s+txttitle"[^>]*>\s*<a[^>]*>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
     private val dsqIoYearSuffixRegex = Regex("""\((\d{4})\)$""")
     private val dsqIoContentSpanRegex = Regex("""<span\s+class="content">([^<]+)</span>""", RegexOption.IGNORE_CASE)
 
     private fun extractOrderNumber(title: String, fallback: Long): Long {
+        VodRules.dateKey(title)?.let { return it.toLong() }
         val m = commonDigitsRegex.find(title)
         return m?.value?.toLongOrNull() ?: fallback
     }
@@ -1302,6 +1331,9 @@ object VodSiteParser {
     @Suppress("DEPRECATION")
     fun cleanText(rawHtml: String): String {
         if (rawHtml.isBlank()) return ""
+        if ('<' !in rawHtml && '&' !in rawHtml) {
+            return rawHtml.replace('\uFFFC', ' ').replace('\u00A0', ' ').replace(commonWhitespaceRegex, " ").trim()
+        }
         val decoded = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             Html.fromHtml(rawHtml, Html.FROM_HTML_MODE_LEGACY).toString()
         } else {

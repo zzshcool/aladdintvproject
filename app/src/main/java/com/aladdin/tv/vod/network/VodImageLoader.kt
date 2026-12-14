@@ -5,10 +5,13 @@ import android.graphics.BitmapFactory
 import android.util.LruCache
 import android.widget.ImageView
 import com.aladdin.tv.R
+import com.aladdin.tv.vod.model.PosterHash
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.MessageDigest
@@ -31,6 +34,62 @@ class VodImageLoader(
     private val touchIntervalMs = 6L * 60L * 60L * 1000L
     private val writesSincePrune = AtomicInteger(0)
     private val lockStripes = Array(64) { Any() }
+    private val posterSlots = Semaphore(if (Runtime.getRuntime().maxMemory() <= 128L * 1024 * 1024) 3 else 6)
+    private val fingerprints = LruCache<String, Long>(2048)
+    internal var onPosterReady: (() -> Unit)? = null
+    internal fun fingerprint(url: String): Long? = fingerprints.get(url)
+
+    // IO only. Never initiate a download or populate the display bitmap cache here.
+    internal fun restoreFingerprint(url: String) {
+        if (url.isBlank() || fingerprint(url) != null) return
+        val file = File(diskFolder, sha256(url))
+        val sidecar = File(diskFolder, file.name + ".dh1")
+        if (!file.isFile) return
+        runCatching<Unit> {
+            if (sidecar.length() == 8L) {
+                fingerprints.put(url, java.io.DataInputStream(sidecar.inputStream()).use { it.readLong() })
+            } else if (file.length() in 1..2_000_000L) {
+                val thumbnail = decodeSampledBitmap(file.readBytes(), 144, 192) ?: return
+                try {
+                    rememberFingerprint(url, file, thumbnail, false)
+                } finally {
+                    thumbnail.recycle()
+                }
+            }
+        }
+    }
+
+    // Called on IO under the image's stripe lock. Sidecars share the image cache's eviction policy.
+    private fun remember(url: String, file: File, bitmap: Bitmap, downloaded: Boolean) {
+        memoryCache.put(url, bitmap)
+        rememberFingerprint(url, file, bitmap, downloaded)
+    }
+
+    private fun rememberFingerprint(url: String, file: File, bitmap: Bitmap, downloaded: Boolean) {
+        val sidecar = File(diskFolder, file.name + ".dh1")
+        fingerprints.remove(url)
+        runCatching {
+            if (downloaded) sidecar.delete()
+            if (bitmap.width < 72 || bitmap.height < 72) return
+            val saved = if (!downloaded && sidecar.length() == 8L)
+                java.io.DataInputStream(sidecar.inputStream()).use { it.readLong() } else null
+            val hash = saved ?: run {
+                // Progressive downsampling reduces aliasing between different poster resolutions.
+                var scaled = bitmap
+                for (width in intArrayOf(72, 36, 18, 9)) {
+                    val next = Bitmap.createScaledBitmap(scaled, width, width * 8 / 9, true)
+                    if (scaled !== bitmap && scaled !== next) scaled.recycle()
+                    scaled = next
+                }
+                val pixels = IntArray(72)
+                scaled.getPixels(pixels, 0, 9, 0, 0, 9, 8)
+                scaled.recycle()
+                PosterHash.compute(pixels)
+            } ?: return
+            fingerprints.put(url, hash)
+            if (saved == null && file.isFile) java.io.DataOutputStream(sidecar.outputStream()).use { it.writeLong(hash) }
+        }
+    }
 
     private fun lockFor(key: String): Any =
         lockStripes[(key.hashCode() and Int.MAX_VALUE) % lockStripes.size]
@@ -53,6 +112,7 @@ class VodImageLoader(
     ) {
         val previousJob = imageView.getTag(R.id.vod_tag_image_job) as? Job
         previousJob?.cancel()
+        imageView.setTag(R.id.vod_tag_image_job, null)
 
         if (url.isBlank()) {
             imageView.setTag(R.id.vod_tag_image_url, null)
@@ -75,13 +135,16 @@ class VodImageLoader(
         imageView.animate().cancel()
         imageView.setImageDrawable(null)
         val job = scope.launch {
-            val bitmap = withContext(Dispatchers.IO) {
-                loadBitmapInternal(url, referer, targetWidthPx, targetHeightPx)
+            val bitmap = posterSlots.withPermit {
+                withContext(Dispatchers.IO) {
+                    loadBitmapInternal(url, referer, targetWidthPx, targetHeightPx)
+                }
             }
             if (imageView.getTag(R.id.vod_tag_image_url) == url && bitmap != null && !bitmap.isRecycled) {
                 imageView.alpha = 0.25f
                 imageView.setImageBitmap(bitmap)
                 imageView.animate().alpha(1f).setDuration(120L).start()
+                if (fingerprint(url) != null) onPosterReady?.invoke()
             }
         }
         imageView.setTag(R.id.vod_tag_image_job, job)
@@ -113,7 +176,7 @@ class VodImageLoader(
             if (diskBytes != null) {
                 val cachedBitmap = decodeSampledBitmap(diskBytes, reqWidth, reqHeight)
                 if (cachedBitmap != null) {
-                    memoryCache.put(url, cachedBitmap)
+                    remember(url, file, cachedBitmap, false)
                     return@synchronized cachedBitmap
                 }
                 // 磁碟快取若為舊版寫入的損壞檔或錯誤頁，立即清除並重抓
@@ -124,7 +187,7 @@ class VodImageLoader(
                 ?: return@synchronized null
             val bitmap = decodeSampledBitmap(fetched, reqWidth, reqHeight) ?: return@synchronized null
             saveToDisk(file, fetched)
-            memoryCache.put(url, bitmap)
+            remember(url, file, bitmap, true)
             bitmap
         }
     }
@@ -180,6 +243,7 @@ class VodImageLoader(
 
     private fun saveToDisk(file: File, bytes: ByteArray) {
         runCatching {
+            File(diskFolder, file.name + ".dh1").delete()
             diskFolder.mkdirs()
             val tmp = File(diskFolder, "${file.name}.tmp")
             tmp.writeBytes(bytes)
@@ -223,6 +287,7 @@ class VodImageLoader(
     }
 
     fun clearMemoryOnly() {
+        fingerprints.evictAll()
         memoryCache.evictAll()
     }
 
@@ -233,12 +298,20 @@ class VodImageLoader(
     }
 
     fun clear() {
-        memoryCache.evictAll()
+        clearMemoryOnly()
         clearDiskOnly()
     }
 
     private fun sha256(input: String): String =
         MessageDigest.getInstance("SHA-256")
             .digest(input.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
+            .let { bytes ->
+                val hex = "0123456789abcdef"
+                buildString(bytes.size * 2) {
+                    for (byte in bytes) {
+                        append(hex[(byte.toInt() ushr 4) and 15])
+                        append(hex[byte.toInt() and 15])
+                    }
+                }
+            }
 }

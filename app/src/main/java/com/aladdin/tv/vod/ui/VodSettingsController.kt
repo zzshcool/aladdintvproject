@@ -1,5 +1,6 @@
 package com.aladdin.tv.vod.ui
 
+import com.aladdin.tv.vod.model.VodSort
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -44,10 +45,19 @@ class VodSettingsController(
     private val onApplyThemeMode: (VodThemeMode) -> Unit,
     private val onRestartWarmup: () -> Unit,
     private val onClearAllCache: () -> Unit,
+    private val onCatalogChanged: () -> Unit,
     private val onRecordsChanged: () -> Unit,
 ) {
     private var healthProbeJob: Job? = null
     private var cacheSizeJob: Job? = null
+
+    fun showSortDialog() = showManagedDialog(AlertDialog.Builder(activity)
+        .setTitle("影片排序（缺少資料的影片排在後面）")
+        .setSingleChoiceItems(VodSort.entries.map { it.label }.toTypedArray(), repository.sortMode.ordinal) { dialog, index ->
+            repository.sortMode = VodSort.entries[index]
+            dialog.dismiss()
+            onCatalogChanged()
+        }.create())
 
     fun showSettingsMenu() {
         val themeLabel = when (repository.getThemeMode()) {
@@ -82,6 +92,8 @@ class VodSettingsController(
             activity.getString(R.string.vod_settings_item_backup),
             activity.getString(R.string.vod_settings_item_clear_cache_sized, "計算中…"),
             activity.getString(R.string.vod_settings_item_clear_records),
+            "影片排序 · " + repository.sortMode.label,
+            "瀏覽與搜尋來源 · " + repository.enabledSites().size + " 站",
         )
         val adapter = ArrayAdapter(activity, android.R.layout.select_dialog_item, items)
 
@@ -104,6 +116,23 @@ class VodSettingsController(
                         Toast.makeText(activity, R.string.vod_cache_cleared, Toast.LENGTH_SHORT).show()
                     }
 
+                    8 -> showSortDialog()
+                    9 -> {
+                        val enabled = repository.enabledSites()
+                        val checked = BooleanArray(VodSite.entries.size) { VodSite.entries[it] in enabled }
+                        showManagedDialog(AlertDialog.Builder(activity)
+                            .setTitle("瀏覽與搜尋來源（至少保留一站）")
+                            .setMultiChoiceItems(VodSite.entries.map { it.displayName }.toTypedArray(), checked) { _, index, value ->
+                                checked[index] = value
+                            }
+                            .setPositiveButton(android.R.string.ok) { _, _ ->
+                                val sites = VodSite.entries.filterIndexed { i, _ -> checked[i] }
+                                if (sites.isNotEmpty()) {
+                                    repository.setEnabledSites(sites)
+                                    onCatalogChanged()
+                                } else Toast.makeText(activity, "未變更，至少須保留一站", Toast.LENGTH_SHORT).show()
+                            }.setNegativeButton(android.R.string.cancel, null).create())
+                    }
                     7 -> {
                         showManagedDialog(
                             AlertDialog.Builder(activity)

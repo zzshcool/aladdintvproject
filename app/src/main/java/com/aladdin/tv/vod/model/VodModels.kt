@@ -135,14 +135,15 @@ data class VodItem(
     val regionTag: String = "",
     val year: String = "",
     val alternateSources: List<VodItem> = emptyList(),
+    val stats: VodStats = VodStats(),
 ) {
     val totalSiteCount: Int
-        get() = 1 + alternateSources.size
+        get() = if (alternateSources.isEmpty()) 1 else alternateSources.mapTo(mutableSetOf(site)) { it.site }.size
 }
 
 data class VodCatalogPage(
     val items: List<VodItem>,
-    val nextPageUrls: Map<VodSite, String> = emptyMap(),
+    val nextPageUrls: List<Pair<VodSite, String>> = emptyList(),
     val failedSites: List<VodSite> = emptyList(),
 )
 

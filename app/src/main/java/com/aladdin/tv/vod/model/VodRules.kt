@@ -1,0 +1,200 @@
+package com.aladdin.tv.vod.model
+
+enum class PlaybackCommand {
+    PLAY, PAUSE, TOGGLE;
+
+    fun targetPlaying(playing: Boolean): Boolean = when (this) {
+        PLAY -> true
+        PAUSE -> false
+        TOGGLE -> !playing
+    }
+}
+
+object VodRules {
+    fun adjacentEpisode(episodes: List<VodEpisode>, current: VodEpisode, direction: Int): VodEpisode? {
+        if (direction != 1 && direction != -1) return null
+        val unique = episodes.filter { it.playUrl.isNotBlank() }.distinctBy { it.playUrl }
+        val index = unique.indexOfFirst { it.playUrl == current.playUrl }
+        if (index < 0) return null
+        return unique.getOrNull(index + direction)
+    }
+
+    fun historyPosition(position: Int, duration: Int, ended: Boolean): Int =
+        if (ended || (duration > 60 && position >= duration - 15)) 0 else position.coerceAtLeast(0)
+
+    const val EARLIER = "更早年份"
+    fun years(top: Int) = (top downTo top - 4).map { it.toString() } + EARLIER
+
+    fun olderYears(top: Int): List<List<Int>> =
+        (top - 5 downTo 1950).groupBy { it / 10 }.values.toList()
+
+    fun indexOfCard(items: List<VodItem>, url: String): Int = items.indexOfFirst {
+        it.detailUrl == url || it.alternateSources.any { alt -> alt.detailUrl == url }
+    }
+
+    fun preferredSource(sources: List<VodPlaySource>, episode: VodEpisode, line: VodSourceLine?): Int {
+        val sid = episode.sid.ifBlank { line?.sid.orEmpty() }
+        val exact = sources.indexOfFirst { it.playUrl == episode.playUrl && sid.isNotBlank() && it.cookieSid == sid }
+        if (exact >= 0) return exact
+        val named = sources.indexOfFirst { it.playUrl == episode.playUrl && it.label == line?.name }
+        if (named >= 0) return named
+        return sources.indexOfFirst { it.playUrl == episode.playUrl }.coerceAtLeast(0)
+    }
+
+    fun resumeTarget(lines: List<VodSourceLine>, url: String, title: String, sid: String = ""): Pair<Int, VodEpisode>? {
+        if (sid.isNotBlank() && url.isNotBlank()) {
+            lines.forEachIndexed { index, line ->
+                line.episodes.firstOrNull { it.playUrl == url && it.sid.ifBlank { line.sid } == sid }
+                    ?.let { return index to it }
+            }
+        }
+        lines.forEachIndexed { index, line ->
+            line.episodes.firstOrNull { url.isNotBlank() && it.playUrl == url }?.let { return index to it }
+        }
+        if (title.isBlank()) return null
+        val key = episodeKey(title)
+        lines.forEachIndexed { index, line ->
+            val episode = line.episodes.singleOrNull { it.title == title }
+                ?: line.episodes.singleOrNull { episodeKey(it.title) == key }
+            if (episode != null) return index to episode
+        }
+        return null
+    }
+
+    fun latestHistory(history: List<VodWatchHistoryItem>, url: String, group: List<VodItem>): VodWatchHistoryItem? {
+        val urls = group.mapTo(mutableSetOf(url)) { it.detailUrl }
+        return history.asSequence().filter { it.detailUrl in urls }.maxByOrNull { it.updatedAt }
+    }
+
+    fun rangeLabel(total: Int, start: Int, end: Int, descending: Boolean): String =
+        if (descending) "${total - start + 1}–${total - end + 1}" else "$start–$end"
+
+    private val finished = Regex("完結|完结|已完播|全集|全\\s*\\d+\\s*[集話话]")
+    fun cardRemark(item: VodItem): String {
+        val text = if (item.alternateSources.isEmpty()) item.remark.trim() else {
+            val labels = (listOf(item) + item.alternateSources).map { it.remark.trim() }
+            labels.filter { "集" in it && "預告" !in it && "预告" !in it }
+                .maxByOrNull { progress(it)?.takeIf { n -> n in 1..9999 } ?: 0 }
+                ?.takeIf { (progress(it) ?: 0) in 1..9999 }
+                ?: labels.firstOrNull { it.isNotBlank() }.orEmpty()
+        }
+        if (text.startsWith("更新更新至")) return text.removePrefix("更新")
+        if (text.startsWith("上次") || text.startsWith("新集數")) return text
+        val count = progress(text)?.takeIf { it in 1..9999 }
+        return when {
+            finished.containsMatchIn(text) && count != null -> "全" + count + "集 · 已完結"
+            finished.containsMatchIn(text) -> "已完結"
+            else -> text.ifBlank { item.regionTag }
+        }
+    }
+
+    private val date = Regex("""(?<!\d)((?:19|20)\d{2})[-./年]?(\d{1,2})[-./月]?(\d{1,2})日?(?!\d)""")
+    private val number = Regex("""\d+""")
+    private val parts = Regex("""[上中下]$|[上中下](?=[集篇）)])|前篇|後篇|后篇|預告|预告|花絮|特別篇|特别篇|加更|番外|精華|精华""")
+
+    fun dateKey(text: String): Int? {
+        val (y, m, d) = date.find(text)?.destructured ?: return null
+        if (m.toInt() !in 1..12 || d.toInt() !in 1..31) return null
+        return y.toInt() * 10000 + m.toInt() * 100 + d.toInt()
+    }
+
+    private val episodeCount = Regex("""(?:更新至|更新到|全|第|EP)\s*0*(\d{1,5})\s*(?:集|期|話|话|$)""", RegexOption.IGNORE_CASE)
+    fun progress(label: String): Int? = dateKey(label) ?: episodeCount.find(label)?.groupValues?.get(1)?.toIntOrNull()
+
+    fun episodeKey(title: String): String {
+        val clean = title.lowercase().filterNot { it.isWhitespace() }
+        val day = dateKey(clean)
+        val numbers = number.findAll(if (day == null) clean else date.replaceFirst(clean, ""))
+            .joinToString(".") { it.value.trimStart('0').ifEmpty { "0" } }
+        if (day == null && numbers.isEmpty()) return clean
+        return day.toString() + ":" + numbers + ":" + parts.findAll(clean).joinToString { it.value }
+    }
+
+    fun compatible(a: VodItem, b: VodItem): Boolean = conflict(a, b) == null
+
+    // Called within a normalized title group. Keep distinct detail URLs as playable choices.
+    internal fun conflict(a: VodItem, b: VodItem): String? {
+        val yearA = a.year.toIntOrNull()?.takeIf { it in 1800..2199 }
+        val yearB = b.year.toIntOrNull()?.takeIf { it in 1800..2199 }
+        if (yearA != null && yearB != null && yearA != yearB) return "year"
+        val left = country(a.regionTag)
+        val right = country(b.regionTag)
+        if (left != null && right != null && left != right) return "region"
+        if (a.site != b.site) return null
+        if (a.detailUrl == b.detailUrl) return "duplicate-url"
+        if (yearA != null && yearA == yearB) return null
+        if (a.posterUrl.isNotBlank() && a.posterUrl == b.posterUrl) return null
+        val episode = progress(a.remark)
+        if (episode != null && episode in 1..9999 && episode == progress(b.remark)) return null
+        return "same-site-insufficient-evidence"
+    }
+
+    private val countries = Regex("台灣|韓國|日本|香港|大陸|美國")
+    fun country(tag: String) = countries.find(
+        tag.replace('臺','台').replace("台湾","台灣").replace("韩国","韓國")
+            .replace("台劇", "台灣").replace("日劇", "日本").replace("韓劇", "韓國")
+    )?.value
+}
+
+data class VodStats(
+    val updated: Int? = null,
+    val released: Int? = null,
+    val views: Long? = null,
+    val rating: Double? = null,
+)
+
+enum class VodSort(val label: String) {
+    UPDATED("最近更新"), RELEASED("最新上映"), VIEWS("熱門排行"), RATING("評分最高"), ORIGINAL("來源順序");
+
+    fun sort(items: List<VodItem>): List<VodItem> = when (this) {
+        UPDATED -> items.sortedByDescending { it.stats.updated ?: VodRules.dateKey(it.remark) }
+        RELEASED -> items.sortedByDescending { it.stats.released ?: it.year.toIntOrNull()?.times(10000) }
+        VIEWS -> items.sortedByDescending { it.stats.views }
+        RATING -> items.sortedByDescending { it.stats.rating }
+        ORIGINAL -> items
+    }
+}
+
+/** A retry budget belongs to one playback request, including its reprepare. */
+class BufferGuard {
+    enum class Action { WAIT, RETRY, FALLBACK }
+    private var since: Long? = null
+    private var retried = false
+    private var stableSince: Long? = null
+    private var previousMs: Long? = null
+
+    fun observe(nowMs: Long, positionMs: Long, active: Boolean, buffering: Boolean): Action {
+        val previous = previousMs
+        previousMs = if (active) positionMs else null
+        val progressing = active && previous != null && positionMs > previous
+        if (progressing && !buffering) {
+            val start = stableSince ?: nowMs.also { stableSince = it }
+            if (nowMs - start >= 60_000L) retried = false
+        } else stableSince = null
+        return sample(nowMs, active && (buffering || previous == positionMs))
+    }
+
+    fun sample(nowMs: Long, buffering: Boolean): Action {
+        if (!buffering) {
+            since = null
+            return Action.WAIT
+        }
+        val start = since ?: nowMs.also { since = it }
+        if (nowMs - start < 10_000L) return Action.WAIT
+        since = null
+        return requestRetry()
+    }
+
+    fun interrupt() {
+        since = null
+        previousMs = null
+        stableSince = null
+    }
+
+    fun requestRetry(): Action {
+        interrupt()
+        if (retried) return Action.FALLBACK
+        retried = true
+        return Action.RETRY
+    }
+}

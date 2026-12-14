@@ -1,11 +1,11 @@
 <resources>
     <string name="app_name">Aladdin VOD</string>
-    <string name="app_slogan">Watch as You Wish.</string>
-    <string name="app_full_slogan">Aladdin VOD: Watch as You Wish.</string>
 
-    <string name="vod_title">On Demand</string>
+
+
+
     <string name="vod_app_header">Aladdin VOD</string>
-    <string name="vod_app_subtitle">8-Source VOD</string>
+
     <string name="vod_favorites">Favorites</string>
     <string name="vod_favorite_add">Save</string>
     <string name="vod_favorite_saved">Saved</string>
@@ -29,7 +29,10 @@
     <string name="vod_poster_desc">Poster</string>
     <string name="vod_play_now">Watch Now</string>
     <string name="vod_continue_watch">Continue: %1$s</string>
-    <string name="vod_source_lines_label">Source Lines</string>
+
+    <string name="vod_detail_sites">Sites</string>
+    <string name="vod_detail_lines">Lines</string>
+    <string name="vod_detail_count">Episodes: %1$d</string>
     <string name="vod_episodes_label">Episodes</string>
     <string name="vod_episodes_short">Episodes</string>
     <string name="vod_sort_asc">Asc</string>
@@ -41,7 +44,7 @@
     <string name="vod_skip_intro">+90s</string>
     <string name="vod_aspect_fit">Fit</string>
     <string name="vod_aspect_fill">Fill</string>
-    <string name="vod_mode_native">Native</string>
+
     <string name="vod_switch_source">Switch Source</string>
     <string name="vod_source_drawer_title">Switch Playback Source</string>
     <string name="vod_source_drawer_hint">If the current source stalls or fails, pick another line or search other sites.</string>
@@ -82,7 +85,7 @@
     <string name="vod_clear_history">Clear History</string>
     <string name="vod_clear_history_confirm">Clear all watch history?</string>
     <string name="vod_history_cleared">Watch history cleared</string>
-    <string name="vod_alt_sites_label">Available on Other Sites</string>
+
     <string name="vod_speed_label">1.0x</string>
     <string name="vod_auto_next_toast">Episode finished, playing next…</string>
     <string name="vod_press_back_again_exit">Press back again to exit Aladdin VOD</string>
@@ -129,14 +132,14 @@
     <string name="vod_cache_cleared">Poster and page cache cleared</string>
     <string name="vod_records_cleared">Watch and search history cleared</string>
     <string name="vod_warmup_running">Caching %1$d/%2$d (%3$s)</string>
-    <string name="vod_warmup_done">Cached %1$d/%2$d categories (tap to refresh)</string>
+    <string name="vod_warmup_done">Categories cached: %1$d/%2$d (tap to refresh)</string>
     <string name="vod_warmup_idle">Idle (tap to warm cache)</string>
     <string name="vod_warmup_started_toast">Background category caching started</string>
     <string name="vod_health_dialog_title">Site Health &amp; HTML Drift Monitor</string>
     <string name="vod_health_probe_now">Run Full Check Now</string>
     <string name="vod_health_probing">Probing all 8 sites and verifying HTML parsers…</string>
     <string name="vod_health_summary_ok">%1$d/%2$d OK</string>
-    <string name="vod_health_summary_warn">%1$d/%2$d OK · %3$d Issues</string>
+    <string name="vod_health_summary_warn">%1$d/%2$d OK · Issues: %3$d</string>
     <string name="vod_health_summary_unknown">Not checked</string>
     <string name="vod_health_status_ok">OK</string>
     <string name="vod_health_status_html_changed">HTML Changed</string>
@@ -145,13 +148,29 @@
     <string name="vod_health_status_network_error">Timeout / Network</string>
     <string name="vod_health_status_unknown">Unchecked</string>
     <string name="vod_backup_dialog_title">Backup &amp; Restore</string>
-    <string name="vod_backup_dialog_msg">Local data: %1$d favorites, %2$d watch history items.\n\nCopy backup JSON to clipboard to transfer between phone and TV Box, then tap Restore from Clipboard to merge.</string>
+    <string name="vod_backup_dialog_msg">Favorites: %1$d · Watch history: %2$d.\n\nCopy backup JSON to clipboard to transfer between phone and TV Box, then tap Restore from Clipboard to merge.</string>
     <string name="vod_backup_export_btn">Copy Backup JSON</string>
     <string name="vod_backup_import_btn">Restore from Clipboard</string>
-    <string name="vod_backup_exported_toast">Backup copied (%1$d saved · %2$d history)</string>
-    <string name="vod_backup_imported_toast">Restored &amp; merged (%1$d saved · %2$d history)</string>
+    <string name="vod_backup_exported_toast">Backup copied (Saved: %1$d · History: %2$d)</string>
+    <string name="vod_backup_imported_toast">Restored &amp; merged (Saved: %1$d · History: %2$d)</string>
     <string name="vod_backup_import_invalid">Clipboard does not contain a valid Aladdin VOD backup JSON</string>
     <string name="vod_splash_subtitle">Drama · Variety · Anime · On Demand</string>
     <string name="vod_splash_loading">Preparing catalog…</string>
     <string name="vod_clear_records_confirm">Clear all watch history and search history?</string>
+    <string name="vod_seek_back_10">-10s</string>
+    <string name="vod_seek_fwd_10">+10s</string>
+    <string name="vod_pause">Pause</string>
+    <string name="vod_play">Play</string>
+    <string name="tv_count">Titles: %1$d</string>
+    <string name="tv_sort">%1$s ▾</string>
+    <string name="tv_resume">▶ Resume  %1$s · %2$s  %3$s</string>
+    <string name="tv_search">Search “%1$s”</string>
+    <string name="tv_loading">%1$s (loading…)</string>
+    <string name="tv_refresh">%1$s (refreshing…)</string>
+    <string name="tv_year">%1$s · Sites with year filter: %2$d</string>
+    <string name="tv_keys">Left/right to seek · OK to pause/play</string>
+    <string name="tv_time">%1$s / %2$s</string>
+    <string name="tv_jump">Seek to %1$s</string>
+    <string name="tv_pair">%1$s · %2$s</string>
+    <string name="tv_source">%1$s%2$s · %3$s%4$s</string>
 </resources>

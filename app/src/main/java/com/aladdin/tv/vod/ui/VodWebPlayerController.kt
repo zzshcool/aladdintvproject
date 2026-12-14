@@ -1,5 +1,10 @@
 package com.aladdin.tv.vod.ui
 
+import com.aladdin.tv.vod.model.PlaybackCommand
+import com.aladdin.tv.vod.model.PendingPlay
+
+import com.aladdin.tv.vod.model.BufferGuard
+import com.aladdin.tv.vod.model.WebStartupGuard
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
@@ -73,7 +78,9 @@ class VodWebPlayerController(
     private val fullscreenHost: FrameLayout,
     private val onProgressChanged: (Int) -> Unit,
     private val onFullscreenChanged: (Boolean) -> Unit,
+    private val onRetry: () -> Unit = {},
     private val onSourceStalled: (reason: String) -> Unit = {},
+    private val onPlaybackUnconfirmed: () -> Unit = {},
     private val onPlaybackStarted: () -> Unit = {},
     private val onPlaybackEnded: () -> Unit = {},
     private val onPlaybackProgress: (VodPlaybackSnapshot) -> Unit = {},
@@ -85,7 +92,7 @@ class VodWebPlayerController(
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var webView: WebView? = null
+    @Volatile private var webView: WebView? = null
     private var customFullscreenView: View? = null
     private var customFullscreenCallback: WebChromeClient.CustomViewCallback? = null
 
@@ -98,6 +105,9 @@ class VodWebPlayerController(
     private var unwrapAttemptedForToken: Boolean = false
     private var unwrapFailedForSource: Boolean = false
     private var pendingDirectStreamUrl: String? = null
+    private var bufferGuard = BufferGuard()
+    private var lastPosition = -1
+    val lastKnownPositionSec: Int get() = lastPosition.coerceAtLeast(0)
     private var pendingResumeSec: Int = 0
     @Volatile
     private var playbackToken: Int = 0
@@ -106,7 +116,7 @@ class VodWebPlayerController(
     @Volatile
     var sniffingEnabled: Boolean = false
     private var hooksAppliedToken: Int = -1
-    private var watchdogTicks: Int = 0
+    private var startupGuard: WebStartupGuard? = null
     private var endMonitorTicks: Int = 0
     private var pageFinished: Boolean = false
     private var pageFinishedAtMs: Long = 0L
@@ -116,6 +126,16 @@ class VodWebPlayerController(
     private var watchdogRunnable: Runnable? = null
     private var endMonitorRunnable: Runnable? = null
     private var pendingTapRunnable: Runnable? = null
+    private val pendingPlay = PendingPlay()
+    private var commandGeneration = 0L
+    private var playProbe: Runnable? = null
+
+    fun cancelPendingPlay() {
+        commandGeneration++
+        pendingPlay.cancel()
+        playProbe?.let { mainHandler.removeCallbacks(it) }
+        playProbe = null
+    }
 
     private val blockedUnwrapKeywords = listOf(
         "doubleclick",
@@ -180,6 +200,8 @@ class VodWebPlayerController(
         pageFinishedAtMs = 0L
         playbackConfirmed = false
         endedNotified = false
+        bufferGuard = BufferGuard()
+        lastPosition = -1
         pendingResumeSec = resumePositionSec.coerceAtLeast(0)
 
         val isMacCmsCookieSite = site == VodSite.DRAMASQ_TR ||
@@ -225,13 +247,14 @@ class VodWebPlayerController(
             }
         }
 
-        Log.d(TAG, "play site=${site.id} label=${source.label} url=$cleanLoadUrl sid=${source.cookieSid}")
+        Log.d(TAG, "play site=${site.id} label=${source.label}")
         web.stopLoading()
         web.loadUrl(cleanLoadUrl)
         startWatchdog(playbackToken)
     }
 
-    fun reload() {
+    private fun reload() {
+        if (lastPosition > 0) pendingResumeSec = lastPosition
         val url = originalPageUrl ?: currentLoadedUrl ?: return
         val web = webView ?: return
         exitCustomFullscreen()
@@ -275,6 +298,7 @@ class VodWebPlayerController(
         onSnapshot: ((VodPlaybackSnapshot) -> Unit)? = null,
     ) {
         val web = webView ?: return
+        val token = playbackToken
         val safeSec = targetSeconds.coerceAtLeast(0)
         val skipGuard = if (skipNearEnd) "if (hasDur && $safeSec >= dur - 15) return '';" else ""
         val maxTailMargin = if (skipNearEnd) 5 else 2
@@ -307,12 +331,14 @@ class VodWebPlayerController(
             })()
         """.trimIndent()
         web.evaluateJavascript(script) { raw ->
+            if (token != playbackToken || web !== webView) return@evaluateJavascript
             parseSnapshot(raw)?.let { onSnapshot?.invoke(it) }
         }
     }
 
     fun queryPlaybackSnapshot(onSnapshot: (VodPlaybackSnapshot) -> Unit) {
         val web = webView ?: return
+        val token = playbackToken
         val script = """
             (() => {
                 const findVideo = (doc) => {
@@ -339,6 +365,7 @@ class VodWebPlayerController(
         """.trimIndent()
         runCatching {
             web.evaluateJavascript(script) { raw ->
+                if (token != playbackToken || web !== webView) return@evaluateJavascript
                 parseSnapshot(raw)?.let(onSnapshot)
             }
         }
@@ -346,6 +373,7 @@ class VodWebPlayerController(
 
     fun seekBy(deltaSeconds: Int, onSnapshot: ((VodPlaybackSnapshot) -> Unit)? = null) {
         val web = webView ?: return
+        val token = playbackToken
         val script = """
             (() => {
                 const findVideo = (doc) => {
@@ -374,6 +402,7 @@ class VodWebPlayerController(
             })()
         """.trimIndent()
         web.evaluateJavascript(script) { raw ->
+            if (token != playbackToken || web !== webView) return@evaluateJavascript
             parseSnapshot(raw)?.let { onSnapshot?.invoke(it) }
         }
     }
@@ -412,15 +441,131 @@ class VodWebPlayerController(
         }
     }
 
-    fun togglePlayPause(
+    fun applyPlaybackCommand(
+        command: PlaybackCommand,
+        remote: Boolean = false,
         onSnapshot: ((VodPlaybackSnapshot) -> Unit)? = null,
         onFallbackTapped: ((String) -> Unit)? = null,
     ) {
+        if (remote && command == PlaybackCommand.TOGGLE && !playbackConfirmed) {
+            awaitRemotePlay(onSnapshot, onFallbackTapped)
+            return
+        }
+        cancelPendingPlay()
+        executePlaybackCommand(command, remote, onSnapshot, onFallbackTapped)
+    }
+
+    private fun awaitRemotePlay(
+        onSnapshot: ((VodPlaybackSnapshot) -> Unit)?,
+        hint: ((String) -> Unit)?,
+        queuedAt: Long? = null,
+    ) {
         val web = webView ?: return
         val token = playbackToken
+        val id = pendingPlay.begin(SystemClock.uptimeMillis(), queuedAt) ?: return
+        autoTapAttempts = 2
+        var announced = queuedAt != null
+        val probe = object : Runnable {
+            override fun run() {
+                if (playProbe !== this || web !== webView || token != playbackToken) return
+                if (!pageFinished || playbackConfirmed) {
+                    accept(if (playbackConfirmed) 2 else 0)
+                    return
+                }
+                web.evaluateJavascript(remoteReadinessScript()) { raw ->
+                    if (playProbe === this && web === webView && token == playbackToken) {
+                        accept(raw?.toIntOrNull() ?: 0)
+                    }
+                }
+            }
+
+            private fun accept(state: Int) {
+                when (pendingPlay.check(id, SystemClock.uptimeMillis(), state > 0, state == 2)) {
+                    PendingPlay.Action.WAIT -> {
+                        if (!announced) hint?.invoke("正在等播放器載入，無須再按 OK")
+                        announced = true
+                        mainHandler.postDelayed(this, 150L)
+                        return
+                    }
+                    PendingPlay.Action.PLAY -> {
+                        playProbe = null
+                        executePlaybackCommand(
+                            if (announced && state == 1) PlaybackCommand.PLAY else PlaybackCommand.TOGGLE,
+                            true, onSnapshot, hint,
+                        )
+                        return
+                    }
+                    PendingPlay.Action.TIMEOUT -> hint?.invoke("播放器尚未就緒，請再按 OK 或切換來源")
+                    PendingPlay.Action.ALREADY_PLAYING -> hint?.invoke("播放中")
+                    PendingPlay.Action.IGNORE -> return
+                }
+                playProbe = null
+            }
+        }
+        playProbe = probe
+        probe.run()
+    }
+
+    fun continueStartupPress(queuedAt: Long, hint: (String) -> Unit) {
+        awaitRemotePlay(null, hint, queuedAt)
+    }
+
+    // 0 loading, 1 accessible video, 2 playing, 3 visible button or opaque frame.
+    private fun remoteReadinessScript() = """
+        (() => {
+            const inspect = doc => {
+                if (!doc || doc.readyState === 'loading') return 0;
+                const video = doc.querySelector('video');
+                if (video && !video.paused && !video.ended) return 2;
+                if (video && video.readyState >= 1) return 1;
+                const visible = el => {
+                    const r = el.getBoundingClientRect();
+                    const hit = doc.elementFromPoint(r.left + r.width/2, r.top + r.height/2);
+                    return r.width > 4 && r.height > 4 && hit && el.contains(hit);
+                };
+                const buttons = '.prism-big-play-btn,.dplayer-mobile-play,.art-state,.art-icon-state,.vjs-big-play-button,.plyr__control--overlaid,.xgplayer-start,.jw-display-icon-container,.dplayer-bezel,[aria-label*="Play" i],[aria-label="播放"],[title="播放"],.dplayer-play-icon,.art-control-playAndPause,.prism-play-btn,.vjs-play-control,button[data-plyr="play"],.xgplayer-play,.jw-icon-playback';
+                for (const el of doc.querySelectorAll(buttons)) {
+                    const css = doc.defaultView.getComputedStyle(el);
+                    if (!el.disabled && css.visibility === 'visible' && Number(css.opacity) > 0 && visible(el)) return 3;
+                }
+                for (const f of doc.querySelectorAll('iframe')) {
+                    if (!visible(f)) continue;
+                    if (f.contentDocument) {
+                        const inner = inspect(f.contentDocument);
+                        if (inner) return inner;
+                        continue;
+                    }
+                    const r = f.getBoundingClientRect();
+                    if (r.width*r.height < innerWidth*innerHeight*0.35) continue;
+                    if (f.__aladdinReadyAt == null) {
+                        const settle = () => { f.__aladdinReadyAt = performance.now() + 300; };
+                        settle();
+                        f.addEventListener('load', settle);
+                    }
+                    if (doc.readyState === 'complete' && performance.now() >= f.__aladdinReadyAt) return 3;
+                }
+                return 0;
+            };
+            return inspect(document);
+        })()
+    """.trimIndent()
+
+    private fun executePlaybackCommand(
+        command: PlaybackCommand,
+        remote: Boolean,
+        onSnapshot: ((VodPlaybackSnapshot) -> Unit)?,
+        onFallbackTapped: ((String) -> Unit)?,
+    ) {
+        val web = webView ?: return
+        val token = playbackToken
+        val generation = commandGeneration
+        // A manual press owns this startup attempt. Don't let the watchdog tap again.
+        autoTapAttempts = 2
         web.evaluateJavascript(
             """
             (() => {
+                window.__aladdinManualPlayback = true;
+                clearTimeout(window.__aladdinPlaybackTimer);
                 const findVideo = (doc) => {
                     if (!doc) return null;
                     const v = doc.querySelector('video');
@@ -434,13 +579,19 @@ class VodWebPlayerController(
                     }
                     return null;
                 };
+                let frameTarget = null;
+                let frameArea = 0;
                 const findPlayBtnCoords = (doc, offsetX, offsetY) => {
                     if (!doc) return null;
                     const ctrlSel = '.dplayer-play-icon, .art-control-playAndPause, .prism-play-btn, .vjs-play-control, button[data-plyr="play"], .xgplayer-play, .jw-icon-playback, button[aria-label*="Play" i]';
                     const bigSel = '.prism-big-play-btn, .dplayer-mobile-play, .art-state, .art-icon-state, .vjs-big-play-button, .plyr__control--overlaid, .xgplayer-start, .jw-display-icon-container';
-                    const btn = doc.querySelector(ctrlSel) || doc.querySelector(bigSel);
-                    if (btn && btn.offsetParent !== null) {
+                    const startSel = bigSel + ', .dplayer-bezel, .plyr__control--overlaid, [aria-label="播放"], [title="播放"]';
+                    for (const btn of [...doc.querySelectorAll(startSel), ...doc.querySelectorAll(ctrlSel)]) {
                         const r = btn.getBoundingClientRect();
+                        const style = doc.defaultView.getComputedStyle(btn);
+                        if (style.visibility !== 'visible' || Number(style.opacity) === 0 || btn.disabled) continue;
+                        const hit = doc.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+                        if (!hit || !btn.contains(hit)) continue;
                         if (r.width > 4 && r.height > 4 && window.innerWidth > 0 && window.innerHeight > 0) {
                             return {
                                 tapX: (offsetX + r.left + r.width / 2) / window.innerWidth,
@@ -449,32 +600,48 @@ class VodWebPlayerController(
                         }
                     }
                     for (const f of doc.querySelectorAll('iframe')) {
+                        const fr = f.getBoundingClientRect();
                         try {
-                            const fr = f.getBoundingClientRect();
-                            const res = findPlayBtnCoords(f.contentDocument, offsetX + fr.left, offsetY + fr.top);
-                            if (res) return res;
+                            if (f.contentDocument) {
+                                const res = findPlayBtnCoords(f.contentDocument, offsetX + fr.left, offsetY + fr.top);
+                                if (res) return res;
+                                continue;
+                            }
                         } catch (e) {}
+                        const area = fr.width * fr.height;
+                        if (${remote} && area > frameArea && area >= window.innerWidth * window.innerHeight * 0.35 &&
+                            doc.elementFromPoint(fr.left + fr.width / 2, fr.top + fr.height / 2) === f) {
+                            frameArea = area;
+                            frameTarget = {
+                                tapX: (offsetX + fr.left + fr.width / 2) / window.innerWidth,
+                                tapY: (offsetY + fr.top + fr.height / 2) / window.innerHeight
+                            };
+                        }
                     }
                     return null;
                 };
                 const v = findVideo(document);
-                if (!v) {
+                const command = '${command.name}';
+                if (!v && command !== 'TOGGLE') return '';
+                if (!v || (v.paused && (${remote} || v.readyState === 0))) {
+                    if (command === 'PAUSE') {
+                        return JSON.stringify({paused:true, cur:Math.floor(v.currentTime || 0),
+                            dur:isFinite(v.duration) ? Math.floor(v.duration) : 0});
+                    }
                     const pt = findPlayBtnCoords(document, 0, 0);
-                    return pt ? JSON.stringify(pt) : '';
+                    if (pt) return JSON.stringify(pt);
+                    if (!v) return frameTarget ? JSON.stringify(frameTarget) : '';
+                    if (${remote} && v.controls && v.readyState === 0) {
+                        const r = v.getBoundingClientRect();
+                        if (v.ownerDocument === document && r.width > 0 && r.height > 0 &&
+                            document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === v) {
+                            return JSON.stringify({tapX:(r.left+r.width/2)/window.innerWidth, tapY:(r.top+r.height/2)/window.innerHeight});
+                        }
+                    }
                 }
-                if (v.paused && v.readyState === 0 && (v.currentTime || 0) <= 0.05) {
-                    try { v.play().catch(() => {}); } catch (e) {}
-                    const pt = findPlayBtnCoords(document, 0, 0);
-                    return pt ? JSON.stringify(pt) : '';
-                }
-                let nowPaused = false;
-                if (v.paused) {
-                    v.play().catch(() => {});
-                    nowPaused = false;
-                } else {
-                    v.pause();
-                    nowPaused = true;
-                }
+                const nowPaused = command === 'TOGGLE' ? !v.paused : command === 'PAUSE';
+                if (nowPaused && !v.paused) v.pause();
+                if (!nowPaused && v.paused) v.play().catch(() => {});
                 const hasDur = isFinite(v.duration) && v.duration > 0;
                 return JSON.stringify({
                     paused: nowPaused,
@@ -484,15 +651,20 @@ class VodWebPlayerController(
             })()
             """.trimIndent(),
         ) { raw ->
-            if (token != playbackToken) return@evaluateJavascript
+            if (token != playbackToken || web !== webView || generation != commandGeneration) return@evaluateJavascript
             val snap = parseSnapshot(raw)
             if (snap != null) {
+                if (!playbackConfirmed && !endedNotified) {
+                    if (snap.isPaused) stopWatchdog() else startWatchdog(token)
+                }
                 onSnapshot?.invoke(snap)
                 return@evaluateJavascript
             }
             val tapPt = parseTapPoint(raw)
             if (tapPt != null && dispatchTapAtNormalized(tapPt.first, tapPt.second)) {
-                onFallbackTapped?.invoke("已點擊播放器播放鍵")
+                onFallbackTapped?.invoke("已送出播放器點擊")
+            } else if (command != PlaybackCommand.TOGGLE) {
+                onFallbackTapped?.invoke("無法判斷網頁播放狀態，請按 OK 切換")
             } else if (dispatchBottomLeftTap()) {
                 onFallbackTapped?.invoke("已點擊左下角播放鍵（播放／暫停）")
             }
@@ -579,6 +751,7 @@ class VodWebPlayerController(
     }
 
     private fun cancelPendingTap() {
+        cancelPendingPlay()
         pendingTapRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingTapRunnable = null
     }
@@ -599,6 +772,8 @@ class VodWebPlayerController(
     }
 
     fun onPause() {
+        cancelPendingPlay()
+        bufferGuard.interrupt()
         stopWatchdog()
         stopEndMonitor()
         webView?.let { web ->
@@ -606,6 +781,7 @@ class VodWebPlayerController(
                 web.evaluateJavascript(
                     """
                     (() => {
+                        clearTimeout(window.__aladdinPlaybackTimer);
                         const pauseDoc = (doc) => {
                             if (!doc) return;
                             doc.querySelectorAll('video').forEach((v) => { try { v.pause(); } catch (e) {} });
@@ -627,6 +803,8 @@ class VodWebPlayerController(
         webView?.onResume()
         if (playbackConfirmed && !endedNotified) {
             startEndMonitor(playbackToken)
+        } else if (webView != null && !endedNotified) {
+            startWatchdog(playbackToken)
         }
     }
 
@@ -637,18 +815,28 @@ class VodWebPlayerController(
         customFullscreenView = null
         val cb = customFullscreenCallback
         customFullscreenCallback = null
-        cb?.onCustomViewHidden()
-        onFullscreenChanged(false)
+        runCatching { cb?.onCustomViewHidden() }
+            .onFailure { Log.w(TAG, "Fullscreen callback failed", it) }
+        // During teardown the owner has detached this WebView. Never reopen its controls.
+        if (webView != null) onFullscreenChanged(false)
     }
 
-    fun stopAndRelease() {
+    fun stopAndRelease() = releaseWebView(rendererGone = false)
+
+    private fun releaseWebView(rendererGone: Boolean) {
+        lastPosition = -1
+        pendingResumeSec = 0
         stopWatchdog()
         stopEndMonitor()
         cancelPendingTap()
         playbackToken++
-        exitCustomFullscreen()
-        val web = webView ?: return
+        val web = webView
         webView = null
+        if (rendererGone) customFullscreenCallback = null
+        exitCustomFullscreen()
+        fullscreenHost.removeAllViews()
+        fullscreenHost.visibility = View.GONE
+        if (web == null) return
         currentSite = null
         originalPageUrl = null
         currentLoadedUrl = null
@@ -658,9 +846,7 @@ class VodWebPlayerController(
         unwrapFailedForSource = false
         pendingDirectStreamUrl = null
         webHost.removeView(web)
-        web.stopLoading()
-        web.loadUrl("about:blank")
-        web.clearHistory()
+        if (!rendererGone) web.stopLoading()
         web.destroy()
     }
 
@@ -703,17 +889,20 @@ class VodWebPlayerController(
 
         web.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                if (view !== webView) return
                 pageFinished = false
                 onProgressChanged(15)
             }
 
             override fun onPageCommitVisible(view: WebView, url: String) {
+                if (view !== webView) return
                 pageFinished = true
                 if (pageFinishedAtMs == 0L) pageFinishedAtMs = SystemClock.uptimeMillis()
                 applyPageHooks(view)
             }
 
             override fun onPageFinished(view: WebView, url: String) {
+                if (view !== webView) return
                 pageFinished = true
                 if (pageFinishedAtMs == 0L) pageFinishedAtMs = SystemClock.uptimeMillis()
                 onProgressChanged(100)
@@ -739,7 +928,7 @@ class VodWebPlayerController(
                     return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 }
                 val token = playbackToken
-                if (sniffingEnabled &&
+                if (view === webView && sniffingEnabled &&
                     sniffedToken != token &&
                     VodStreamExtractor.isProbableMediaStreamUrl(urlStr)
                 ) {
@@ -757,7 +946,7 @@ class VodWebPlayerController(
                         cookie = cookie,
                     )
                     mainHandler.post {
-                        if (token == playbackToken && sniffingEnabled) {
+                        if (view === webView && token == playbackToken && sniffingEnabled) {
                             onStreamSniffed(stream)
                         }
                     }
@@ -770,7 +959,7 @@ class VodWebPlayerController(
                 request: WebResourceRequest,
                 errorResponse: WebResourceResponse,
             ) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                if (view === webView && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
                     request.isForMainFrame &&
                     isUnwrappedIframe &&
                     errorResponse.statusCode >= 400
@@ -784,12 +973,15 @@ class VodWebPlayerController(
                 view: WebView,
                 detail: RenderProcessGoneDetail,
             ): Boolean {
+                if (view !== webView) return true
                 val crashed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) detail.didCrash() else true
                 Log.w(TAG, "WebView render process gone (didCrash=$crashed), recovering")
                 val site = currentSite
                 val url = currentLoadedUrl
-                stopAndRelease()
+                val position = lastKnownPositionSec
+                releaseWebView(rendererGone = true)
                 if (site != null && !url.isNullOrBlank()) {
+                    if (position > 0) onPlaybackProgress(VodPlaybackSnapshot(false, position, 0))
                     onSourceStalled("播放器記憶體回收，嘗試恢復")
                 }
                 return true
@@ -798,7 +990,7 @@ class VodWebPlayerController(
 
         web.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView, newProgress: Int) {
-                onProgressChanged(newProgress)
+                if (view === webView) onProgressChanged(newProgress)
             }
 
             override fun onCreateWindow(
@@ -828,7 +1020,7 @@ class VodWebPlayerController(
             }
 
             override fun onHideCustomView() {
-                exitCustomFullscreen()
+                if (webView === web) exitCustomFullscreen()
             }
         }
 
@@ -1072,9 +1264,10 @@ class VodWebPlayerController(
                     return triggered;
                 };
 
+                clearTimeout(window.__aladdinPlaybackTimer);
                 const loop = (attempts) => {
-                    if (pokePlayback() || attempts <= 0) return;
-                    setTimeout(() => loop(attempts - 1), 400);
+                    if (window.__aladdinManualPlayback || document.hidden || pokePlayback() || attempts <= 0) return;
+                    window.__aladdinPlaybackTimer = setTimeout(() => loop(attempts - 1), 400);
                 };
                 loop(25);
             })()
@@ -1122,7 +1315,7 @@ class VodWebPlayerController(
                         vd = document.createElement('video');
                         vd.id = 'aladdin-direct-video';
                         vd.controls = true;
-                        vd.autoplay = true;
+                        vd.autoplay = !window.__aladdinManualPlayback && !document.hidden;
                         vd.preload = 'auto';
                         vd.setAttribute('playsinline', 'true');
                         vd.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;background:#000;z-index:2147483645;';
@@ -1155,13 +1348,13 @@ class VodWebPlayerController(
                             hls.attachMedia(vd);
                             hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
                                 try { vd.playbackRate = $rateStr; } catch (e) {}
-                                vd.play().catch(() => {});
+                                if (!window.__aladdinManualPlayback && !document.hidden) vd.play().catch(() => {});
                             });
                             return;
                         } catch (e) {}
                     }
                     vd.src = targetUrl;
-                    vd.play().catch(() => {});
+                    if (!window.__aladdinManualPlayback && !document.hidden) vd.play().catch(() => {});
                 };
                 applySwitch(30);
             })()
@@ -1183,7 +1376,7 @@ class VodWebPlayerController(
                         hls.loadSource(url);
                         hls.attachMedia(vd);
                         hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
-                            vd.play().catch(() => {});
+                            if (!window.__aladdinManualPlayback && !document.hidden) vd.play().catch(() => {});
                         });
                         return;
                     }
@@ -1197,17 +1390,20 @@ class VodWebPlayerController(
 
     private fun startWatchdog(token: Int) {
         stopWatchdog()
-        watchdogTicks = 0
+        val guard = WebStartupGuard(SystemClock.uptimeMillis())
+        startupGuard = guard
         val runnable = object : Runnable {
             override fun run() {
-                if (token != playbackToken || webView == null || playbackConfirmed) return
+                if (startupGuard !== guard || token != playbackToken || webView == null || playbackConfirmed) return
+                if (guard.expired(SystemClock.uptimeMillis())) {
+                    stopWatchdog()
+                    onSourceStalled("網頁載入逾時")
+                    return
+                }
                 if (pageFinished) {
-                    watchdogTicks++
-                    probePlaybackHealth(token, watchdogTicks)
+                    probePlaybackHealth(token, ++guard.tick, guard)
                 }
-                if (watchdogTicks < 8) {
-                    mainHandler.postDelayed(this, 2000L)
-                }
+                mainHandler.postDelayed(this, if (guard.opaque && guard.tick >= 3) 8000L else 2000L)
             }
         }
         watchdogRunnable = runnable
@@ -1215,6 +1411,7 @@ class VodWebPlayerController(
     }
 
     private fun stopWatchdog() {
+        startupGuard = null
         watchdogRunnable?.let { mainHandler.removeCallbacks(it) }
         watchdogRunnable = null
     }
@@ -1253,6 +1450,8 @@ class VodWebPlayerController(
                         }
                         const hasDur = isFinite(v.duration) && v.duration > 0;
                         return {
+                            active: !v.paused && !v.seeking && !v.ended && !doc.hidden && v.playbackRate > 0,
+                            waiting: v.readyState < 3,
                             ended: !!(v.ended && hasDur && v.duration > 30),
                             paused: !!v.paused,
                             cur: isFinite(v.currentTime) ? Math.floor(v.currentTime) : 0,
@@ -1272,7 +1471,7 @@ class VodWebPlayerController(
             })()
         """.trimIndent()
         web.evaluateJavascript(js) { raw ->
-            if (token != playbackToken || endedNotified) return@evaluateJavascript
+            if (token != playbackToken || endedNotified || endMonitorRunnable == null) return@evaluateJavascript
             if (raw.isNullOrBlank() || raw == "null" || raw == "\"\"") return@evaluateJavascript
             val obj = runCatching {
                 val unwrapped = JSONObject("{\"v\":$raw}").getString("v")
@@ -1284,6 +1483,25 @@ class VodWebPlayerController(
             val dur = obj.optInt("dur", 0)
             val paused = obj.optBoolean("paused", false)
 
+            val active = obj.optBoolean("active", false) && cur > 0
+            val waiting = obj.optBoolean("waiting", false) && cur == lastPosition
+            lastPosition = cur
+            when (bufferGuard.observe(SystemClock.uptimeMillis(), cur * 1000L, active, waiting)) {
+                BufferGuard.Action.RETRY -> {
+                    onPlaybackProgress(VodPlaybackSnapshot(false, cur, dur))
+                    pendingResumeSec = cur
+                    onRetry()
+                    reload()
+                    return@evaluateJavascript
+                }
+                BufferGuard.Action.FALLBACK -> {
+                    stopEndMonitor()
+                    onPlaybackProgress(VodPlaybackSnapshot(false, cur, dur))
+                    onSourceStalled("網頁播放緩衝逾時")
+                    return@evaluateJavascript
+                }
+                BufferGuard.Action.WAIT -> Unit
+            }
             if (ended) {
                 endedNotified = true
                 stopEndMonitor()
@@ -1295,7 +1513,7 @@ class VodWebPlayerController(
         }
     }
 
-    private fun probePlaybackHealth(token: Int, tick: Int) {
+    private fun probePlaybackHealth(token: Int, tick: Int, guard: WebStartupGuard) {
         val web = webView ?: return
         val rateStr = String.format(Locale.US, "%.2f", playbackRate)
         val probeJs = """
@@ -1327,13 +1545,13 @@ class VodWebPlayerController(
                     const v = doc.querySelector('video');
                     if (v) {
                         try { v.playbackRate = $rateStr; } catch (e) {}
-                        if (v.paused && v.readyState >= 1) {
+                        if (!${guard.opaque} && ${autoTapAttempts < 2} && !window.__aladdinManualPlayback && !document.hidden && v.paused && v.readyState >= 1) {
                             v.play().catch(() => {});
                         }
-                        const ok = v.currentTime > 0.25 || (!v.paused && v.readyState >= 3);
                         const errCode = v.error ? ('VIDEO_ERR_' + v.error.code) : '';
+                        const ok = !errCode && !v.paused && !v.ended && !v.seeking && v.readyState >= 2 && v.currentTime > 0.25;
                         const pt = ok ? null : findPlayBtn(doc, ox, oy);
-                        return { found: true, playing: ok, ready: v.readyState, time: v.currentTime || 0, err: errCode, crossOrigin: false, crossOriginSrc: '', playBtnX: pt ? pt.x : -1, playBtnY: pt ? pt.y : -1 };
+                        return { found: true, playing: ok, paused: v.paused, ready: v.readyState, time: v.currentTime || 0, err: errCode, crossOrigin: false, crossOriginSrc: '', playBtnX: pt ? pt.x : -1, playBtnY: pt ? pt.y : -1 };
                     }
                     let hasCrossOrigin = false;
                     let bestSrc = '';
@@ -1345,6 +1563,7 @@ class VodWebPlayerController(
                         try {
                             const cdoc = f.contentDocument;
                             if (!cdoc) {
+                                if (fr.width < 200 || fr.height < 120) continue;
                                 hasCrossOrigin = true;
                                 if (/^https?:\/\//i.test(rawSrc) && fr.width >= 200 && fr.height >= 120) {
                                     const area = fr.width * fr.height;
@@ -1362,6 +1581,7 @@ class VodWebPlayerController(
                                 if (r.crossOriginSrc && !bestSrc) bestSrc = r.crossOriginSrc;
                             }
                         } catch (e) {
+                            if (fr.width < 200 || fr.height < 120) continue;
                             hasCrossOrigin = true;
                             if (/^https?:\/\//i.test(rawSrc) && fr.width >= 200 && fr.height >= 120) {
                                 const area = fr.width * fr.height;
@@ -1379,14 +1599,14 @@ class VodWebPlayerController(
         """.trimIndent()
 
         web.evaluateJavascript(probeJs) { raw ->
-            if (token != playbackToken || playbackConfirmed) return@evaluateJavascript
+            if (token != playbackToken || playbackConfirmed || startupGuard !== guard || !guard.accept(tick)) return@evaluateJavascript
             val state = parseProbeResult(raw) ?: return@evaluateJavascript
             if (state.playing) {
                 playbackConfirmed = true
                 stopWatchdog()
                 val resumeSec = pendingResumeSec
                 pendingResumeSec = 0
-                if (resumeSec >= 15) {
+                if (resumeSec > 0) {
                     seekTo(resumeSec, skipNearEnd = true) { snap ->
                         if (snap.currentSec >= 10) {
                             onPlaybackResumed(snap.currentSec)
@@ -1426,8 +1646,11 @@ class VodWebPlayerController(
             } else {
                 0L
             }
-            if (theaterMode && sincePageFinished >= 1200L) {
-                if (state.found && autoTapAttempts < 2 && (tick == 1 || tick == 2)) {
+            val wasOpaque = guard.opaque
+            val opaque = !state.found && state.crossOrigin
+            if (guard.observeFrame(opaque, SystemClock.uptimeMillis(), tick)) onPlaybackUnconfirmed()
+            if (theaterMode && (!wasOpaque || opaque) && sincePageFinished >= 1200L) {
+                if (state.found && state.paused && autoTapAttempts < 2 && (tick == 1 || tick == 2)) {
                     autoTapAttempts++
                     if (state.playBtnX in 0.01f..0.99f && state.playBtnY in 0.01f..0.99f) {
                         dispatchTapAtNormalized(state.playBtnX, state.playBtnY)
@@ -1440,15 +1663,8 @@ class VodWebPlayerController(
                     dispatchBottomLeftTap()
                 }
             }
-            if (!state.found && state.crossOrigin) {
-                if (autoTapAttempts > 0 && tick >= 3) {
-                    // 已對跨域播放器派發左下角起播點擊，結束看門狗並隱藏載入提示，避免誤判逾時切源
-                    stopWatchdog()
-                    onPlaybackStarted()
-                }
-                return@evaluateJavascript
-            }
-            if (tick >= 6 && state.time <= 0.05 && state.ready < 2) {
+            if (opaque || wasOpaque) return@evaluateJavascript
+            if (guard.stalled(tick) && state.time <= 0.05 && state.ready < 2) {
                 if (isUnwrappedIframe) {
                     rollbackFromUnwrappedIframe(web)
                     return@evaluateJavascript
@@ -1524,6 +1740,7 @@ class VodWebPlayerController(
 
     private data class ProbeState(
         val found: Boolean,
+        val paused: Boolean,
         val playing: Boolean,
         val ready: Int,
         val time: Double,
@@ -1542,6 +1759,7 @@ class VodWebPlayerController(
             ProbeState(
                 found = obj.optBoolean("found", false),
                 playing = obj.optBoolean("playing", false),
+                paused = obj.optBoolean("paused", false),
                 ready = obj.optInt("ready", 0),
                 time = obj.optDouble("time", 0.0),
                 err = obj.optString("err", ""),

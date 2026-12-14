@@ -1,5 +1,9 @@
 package com.aladdin.tv.ui.vod
 
+import com.aladdin.tv.vod.model.VodTitle
+import com.aladdin.tv.vod.model.PlaybackCommand
+import com.aladdin.tv.vod.model.StartupPress
+import com.aladdin.tv.vod.model.VodRules
 import android.app.UiModeManager
 import android.content.ComponentCallbacks2
 import android.content.Context
@@ -13,7 +17,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.WindowManager
-import android.view.inputmethod.EditorInfo
+
 import android.view.inputmethod.InputMethodManager
 import android.widget.LinearLayout
 import android.widget.SeekBar
@@ -25,12 +29,13 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.withResumed
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.aladdin.tv.R
 import com.aladdin.tv.databinding.ActivityVodBrowserBinding
-import com.aladdin.tv.databinding.DialogVodSearchBinding
+
 import com.aladdin.tv.util.SystemUiUtils
 import com.aladdin.tv.vod.data.VodRepository
 import com.aladdin.tv.vod.model.VodCategory
@@ -97,6 +102,39 @@ class VodBrowser : AppCompatActivity() {
     private lateinit var subCategoryAdapter: VodChipAdapter
     private lateinit var siteAdapter: VodChipAdapter
     private lateinit var catalogAdapter: VodPosterAdapter
+    private var posterMergeJob: Job? = null
+    private var posterMergePending = false
+    private lateinit var drawers: PlayerDrawers
+
+
+
+    private fun schedulePosterMerge() {
+        if (!::catalogAdapter.isInitialized || selectedSiteFilter != null ||
+            (browseMode != BrowseMode.CATEGORY && browseMode != BrowseMode.SEARCH)) return
+        posterMergePending = true
+        if (posterMergeJob?.isActive == true) return
+        posterMergeJob = lifecycleScope.launch {
+            while (posterMergePending) {
+                delay(250)
+                posterMergePending = false
+                if (selectedSiteFilter != null ||
+                    (browseMode != BrowseMode.CATEGORY && browseMode != BrowseMode.SEARCH)) break
+                val cards = catalogAdapter.submitted
+                val mode = browseMode
+                val merged = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    repository.catalogMerger.mergePosters(cards, imageLoader::fingerprint)
+                }
+                if (merged === cards || catalogAdapter.submitted !== cards ||
+                    mode != browseMode || selectedSiteFilter != null) continue
+                catalogAdapter.submit(merged)
+                val status = binding.tvBrowseStatus.text.toString()
+                val prefix = getString(R.string.tv_count, cards.size)
+                if (status.startsWith(prefix)) {
+                    binding.tvBrowseStatus.text = status.replaceFirst(prefix, getString(R.string.tv_count, merged.size))
+                }
+            }
+        }
+    }
     private lateinit var detailAltSiteAdapter: VodChipAdapter
     private lateinit var detailSourceAdapter: VodChipAdapter
     private lateinit var detailEpisodeRangeAdapter: VodChipAdapter
@@ -117,10 +155,17 @@ class VodBrowser : AppCompatActivity() {
     private var selectedSiteFilter: VodSite? = null
     private var selectedYear: String? = null
     private var activeSearchKeyword: String = ""
-    private var nextPageUrls: Map<VodSite, String> = emptyMap()
-    private var isLoadingMore = false
+    private val catalog by lazy {
+        CatalogLoader(
+            lifecycleScope, binding, repository, imageLoader, catalogAdapter,
+            ::schedulePosterMerge, ::notifyInitialCatalogReady, ::refreshYearOptionsIfNeeded, ::showBrowseMessage,
+        )
+    }
     private var lastBackExitMs: Long = 0L
     private var lastFocusedCatalogPos: Int = 0
+    private var returnCardUrl: String? = null
+    private var returnCardOffset = 0
+    private var returnToResume = false
     private var catalogColumns: Int = 4
 
     private var currentDetailItem: VodItem? = null
@@ -131,13 +176,12 @@ class VodBrowser : AppCompatActivity() {
     private var episodesDescending = false
 
     private var currentPlayingEpisode: VodEpisode? = null
-    private var currentPlaySources: List<VodPlaySource> = emptyList()
-    private var currentPlaySourceIndex = 0
-    private val triedSourceIndices = LinkedHashSet<Int>()
+    private val recovery = SourceRecovery()
+    private val currentPlaySources get() = recovery.sources
+    private val currentPlaySourceIndex get() = recovery.index
     private var speedIndex = 0
 
-    private var catalogJob: Job? = null
-    private var loadMoreJob: Job? = null
+
     private var detailJob: Job? = null
     private var playSourcesJob: Job? = null
     private var streamExtractJob: Job? = null
@@ -145,33 +189,47 @@ class VodBrowser : AppCompatActivity() {
     private var isNativePlayerActive: Boolean = false
     private var currentActiveSource: VodPlaySource? = null
     private var currentResumeSec: Int = 0
+    private var episodeEnded = false
     private var currentNativeAttemptedWebFallback: Boolean = false
     private var hideControlsJob: Job? = null
     private var statusPillHideJob: Job? = null
     private var osdHideJob: Job? = null
     private var osdRefreshJob: Job? = null
-    private var remoteSeekCommitJob: Job? = null
-    private var isUserDraggingSeekBar: Boolean = false
     private var lastOsdDurationSec: Int = 0
-    private var remoteScrubTargetSec: Int = -1
-    private var remoteScrubStreak: Int = 0
-    private var remoteScrubDirection: Int = 0
-    private var remoteScrubLastPressMs: Long = 0L
+    private val controls by lazy {
+        PlaybackControls(
+            lifecycleScope, nativePlayerController, playerController,
+            nativeActive = { isNativePlayerActive },
+            inPlayer = { screenMode == ScreenMode.PLAYER },
+            showPlayerOsd = ::showPlayerOsd,
+            renderOsdSnapshot = ::renderOsdSnapshot,
+            saveCurrentPlaybackProgress = ::saveCurrentPlaybackProgress,
+            showHint = { showPlayerStatusPill(it, autoDismissMs = 1800L) },
+        )
+    }
     private var autoNextJob: Job? = null
     private var backgroundWarmupJob: Job? = null
     private var splashDismissJob: Job? = null
     private var splashShownAtMs: Long = 0L
     private var splashDismissed: Boolean = true
     private var isActivityResumed: Boolean = false
-    private var drawerReturnFocusView: View? = null
-    private var activeDialog: AlertDialog? = null
+
+    private val interaction = PlayerInteraction()
+    private val startupPress = StartupPress()
+    private var dialogRef: java.lang.ref.WeakReference<AlertDialog>? = null
+    private val activeDialog get() = dialogRef?.get()
+    private val posterViewLimit by lazy {
+        val manager = getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager
+        if (manager.isLowRamDevice || manager.memoryClass <= 128) 4 else 16
+    }
 
     private fun showManagedDialog(dialog: AlertDialog) {
         if (isFinishing || isDestroyed) return
         activeDialog?.let { prev ->
             if (prev.isShowing) runCatching { prev.dismiss() }
         }
-        activeDialog = dialog
+        if (screenMode == ScreenMode.PLAYER) autoNextJob?.cancel()
+        dialogRef = java.lang.ref.WeakReference(dialog)
         dialog.show()
     }
 
@@ -179,7 +237,7 @@ class VodBrowser : AppCompatActivity() {
         activeDialog?.let { prev ->
             if (prev.isShowing) runCatching { prev.dismiss() }
         }
-        activeDialog = null
+        dialogRef = null
     }
 
     private var warmupDoneCount: Int = 0
@@ -209,6 +267,7 @@ class VodBrowser : AppCompatActivity() {
         SystemUiUtils.hideSystemBars(window)
 
         imageLoader = VodImageLoader(httpClient, cacheDir, lifecycleScope)
+        imageLoader.onPosterReady = ::schedulePosterMerge
         playerController = VodWebPlayerController(
             context = this,
             webHost = binding.playerWebHost,
@@ -222,16 +281,25 @@ class VodBrowser : AppCompatActivity() {
                 }
             },
             onFullscreenChanged = { inFullscreen ->
+                if (screenMode != ScreenMode.PLAYER || drawers.isOpen) return@VodWebPlayerController
                 if (inFullscreen) {
                     hidePlayerControls(showSmallButton = false)
                 } else {
                     showPlayerControls()
                 }
             },
+            onRetry = { showPlayerStatusPill("播放停滯，正在重新載入…") },
             onSourceStalled = { reason ->
                 handleSourceStalled(reason)
             },
+            onPlaybackUnconfirmed = {
+                if (screenMode == ScreenMode.PLAYER && !isNativePlayerActive) {
+                    showPlayerStatusPill("無法確認播放狀態，若未播放可手動切換來源", autoDismissMs = 4000L)
+                }
+            },
             onPlaybackStarted = {
+                startupPress.cancel()
+                recovery.record(true)
                 hidePlayerStatusPill()
                 prefetchNextEpisodeIfAvailable()
                 if (binding.playerTopBar.visibility == View.VISIBLE && isNativePlayerActive) {
@@ -255,6 +323,8 @@ class VodBrowser : AppCompatActivity() {
             context = this,
             host = binding.playerNativeHost,
             onPlaybackStarted = {
+                startupPress.cancel()
+                recovery.record(true)
                 hidePlayerStatusPill()
                 prefetchNextEpisodeIfAvailable()
                 if (binding.playerTopBar.visibility == View.VISIBLE && isNativePlayerActive) {
@@ -274,16 +344,17 @@ class VodBrowser : AppCompatActivity() {
                 handleNativePlaybackError(reason)
             },
             onSurfaceTapped = {
-                if (binding.playerSourceDrawer.visibility == View.VISIBLE ||
-                    binding.playerEpisodeDrawer.visibility == View.VISIBLE
+                if (drawers.isOpen
                 ) {
-                    closePlayerDrawers(restoreTopBar = false)
+                    drawers.close(restoreTopBar = false)
                 } else if (binding.playerTopBar.visibility == View.VISIBLE) {
                     hidePlayerControls(showSmallButton = true)
                 } else {
                     showPlayerControls()
                 }
             },
+            isScrubbing = { controls.scrubbing },
+            onRetry = { showPlayerStatusPill("播放停滯，正在重新連線…", autoDismissMs = 3000L) },
             onBufferingChanged = { buffering ->
                 if (screenMode == ScreenMode.PLAYER && isNativePlayerActive) {
                     if (buffering) {
@@ -318,7 +389,16 @@ class VodBrowser : AppCompatActivity() {
                     httpClient.clearCache()
                 }
             },
+            onCatalogChanged = {
+                refreshSiteFilterChips()
+                when (browseMode) {
+                    BrowseMode.CATEGORY -> loadCategoryCatalog(forceRefresh = false)
+                    BrowseMode.SEARCH -> runSearch(activeSearchKeyword)
+                    else -> Unit
+                }
+            },
             onRecordsChanged = {
+                refreshCatalogActions()
                 when (browseMode) {
                     BrowseMode.FAVORITES -> showFavorites()
                     BrowseMode.HISTORY -> showWatchHistory()
@@ -499,6 +579,23 @@ class VodBrowser : AppCompatActivity() {
         val d = resources.displayMetrics.density
         val isPortrait = !isTvUi && resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
 
+        // Reserve space for the year button even with larger system fonts.
+        binding.rvSubCategories.layoutParams = if (isPortrait) {
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        } else {
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        if (!isTvUi) {
+            binding.tvPhoneBrand.visibility = View.GONE
+            binding.tvBrowseStatus.maxWidth = ((if (isPortrait) 80 else 160) * d).toInt()
+            listOf(binding.btnSettings, binding.btnRefresh, binding.btnSearchOpen, binding.btnSearchClear,
+                binding.btnClearHistory, binding.btnYearFilter).forEach { button ->
+                button.layoutParams = button.layoutParams.apply { height = (44 * d).toInt() }
+                button.setPadding((6 * d).toInt(), 0, (6 * d).toInt(), 0)
+                button.maxLines = 1
+            }
+        }
+
         // 1. 海報牆欄數自適應
         catalogColumns = calculateCatalogColumns()
         (binding.rvCatalog.layoutManager as? GridLayoutManager)?.spanCount = catalogColumns
@@ -515,7 +612,7 @@ class VodBrowser : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             )
-            binding.tvBrowseHeading.visibility = View.GONE
+            binding.tvBrowseHeading.visibility = View.VISIBLE
         } else {
             binding.filterBarRow.orientation = LinearLayout.HORIZONTAL
             binding.filterBarDivider.visibility =
@@ -596,23 +693,30 @@ class VodBrowser : AppCompatActivity() {
             observedMaxYear = candidateYear
         }
         val topYear = maxOf(currentYear, observedMaxYear.coerceAtMost(currentYear + 1))
-        val nextOptions = (0..5).map { (topYear - it).toString() }
+        val nextOptions = VodRules.years(topYear)
         if (nextOptions == yearOptions) return
 
         yearOptions = nextOptions
         if (::yearRailAdapter.isInitialized) {
-            val yearItems = buildList {
-                add(VodChipItem("all", getString(R.string.vod_year_all_short)))
-                yearOptions.forEach { add(VodChipItem(it, it)) }
-            }
-            val activeIdx = if (selectedYear == null) {
-                0
-            } else {
-                val idx = yearOptions.indexOf(selectedYear)
-                if (idx >= 0) idx + 1 else 0
-            }
-            yearRailAdapter.submit(yearItems, activeIndex = activeIdx)
+            refreshYearRail()
         }
+    }
+
+    private fun yearIndex(): Int {
+        val year = selectedYear ?: return 0
+        val index = yearOptions.indexOf(year)
+        return if (index < 0) yearOptions.size else index + 1
+    }
+
+    private fun refreshYearRail() {
+        val items = buildList {
+            add(VodChipItem("all", getString(R.string.vod_year_all_short)))
+            yearOptions.forEach {
+                val olderSelected = it == VodRules.EARLIER && yearIndex() == yearOptions.size
+                add(VodChipItem(it, if (olderSelected) "$selectedYear ▾" else it))
+            }
+        }
+        yearRailAdapter.submit(items, yearIndex())
     }
 
     private fun startBackgroundWarmup(initialDelayMs: Long) {
@@ -628,7 +732,7 @@ class VodBrowser : AppCompatActivity() {
                     delay(initialDelayMs)
                 }
                 repository.warmupAllCategories(
-                    shouldPause = { !isActivityResumed || screenMode == ScreenMode.PLAYER || catalogJob?.isActive == true },
+                    shouldPause = { !isActivityResumed || screenMode == ScreenMode.PLAYER || catalog.loading },
                     prefetchPosterToDisk = { url, referer -> imageLoader.prefetchToDisk(url, referer) },
                     onYearObserved = { yr -> refreshYearOptionsIfNeeded(yr) },
                     onProgress = { done, total, label ->
@@ -685,18 +789,13 @@ class VodBrowser : AppCompatActivity() {
         binding.rvNavRail.adapter = navRailAdapter
         navRailAdapter.submit(navItems, activeIndex = 1 + VodMainSection.entries.indexOf(selectedSection))
 
-        // TV 模式左側單排直向年份（全部 / 近 6 年），避免 2 欄擁擠與底部裁切
-        val yearItems = buildList {
-            add(VodChipItem("all", getString(R.string.vod_year_all_short)))
-            yearOptions.forEach { add(VodChipItem(it, it)) }
-        }
         yearRailAdapter = VodYearRailAdapter(tvLargeMode = tvLarge) { _, item ->
-            val nextYear = if (item.id == "all") null else item.id
-            applyYearSelection(nextYear)
+            if (item.id == VodRules.EARLIER) showEarlierYears()
+            else applyYearSelection(item.id.takeUnless { it == "all" })
         }
         binding.rvYearRail.layoutManager = LinearLayoutManager(this)
         binding.rvYearRail.adapter = yearRailAdapter
-        yearRailAdapter.submit(yearItems, activeIndex = 0)
+        refreshYearRail()
 
         // 手機模式底部 5 鍵導覽
         setupPhoneBottomNav()
@@ -728,11 +827,15 @@ class VodBrowser : AppCompatActivity() {
         renderYearFilterButton()
         refreshSiteFilterChips()
 
-        catalogAdapter = VodPosterAdapter(imageLoader, tvLargeMode = tvLarge) { item ->
-            val focusedChild = binding.rvCatalog.focusedChild
-            if (focusedChild != null) {
-                val pos = binding.rvCatalog.getChildAdapterPosition(focusedChild)
-                if (pos >= 0) lastFocusedCatalogPos = pos
+        catalogAdapter = VodPosterAdapter(imageLoader, tvLargeMode = tvLarge) { item, pos ->
+            returnToResume = false
+            returnCardUrl = item.detailUrl
+            lastFocusedCatalogPos = pos.coerceAtLeast(0)
+            val manager = binding.rvCatalog.layoutManager as GridLayoutManager
+            val card = manager.findViewByPosition(pos)
+            returnCardOffset = if (card == null) 0 else {
+                manager.getDecoratedTop(card) - (card.layoutParams as RecyclerView.LayoutParams).topMargin -
+                    binding.rvCatalog.paddingTop
             }
             openDetail(item)
         }
@@ -776,7 +879,7 @@ class VodBrowser : AppCompatActivity() {
         }
         binding.rvCatalog.layoutManager = catalogLayoutManager
         binding.rvCatalog.adapter = catalogAdapter
-        binding.rvCatalog.setItemViewCacheSize(16)
+        binding.rvCatalog.setItemViewCacheSize(posterViewLimit)
         binding.rvCatalog.itemAnimator = null
         // TV 模式改由方向鍵與捲動自動載入下一頁，避免底部膠囊搶焦點或隱藏時造成焦點跳回左側選單
         binding.btnLoadMore.isFocusable = !isTvUi
@@ -787,9 +890,9 @@ class VodBrowser : AppCompatActivity() {
                 val lastVisible = catalogLayoutManager.findLastVisibleItemPosition()
                 val nearBottom = total > 0 && lastVisible >= total - 4
                 binding.btnLoadMore.visibility =
-                    if (nearBottom && nextPageUrls.isNotEmpty()) View.VISIBLE else View.GONE
-                if (dy > 0 && !isLoadingMore && nextPageUrls.isNotEmpty() && lastVisible >= total - 6) {
-                    loadMoreCatalog()
+                    if (nearBottom && catalog.hasMore) View.VISIBLE else View.GONE
+                if (dy > 0 && !catalog.isLoadingMore && catalog.hasMore && lastVisible >= total - 6) {
+                    catalog.loadMoreCatalog()
                 }
             }
         })
@@ -839,7 +942,7 @@ class VodBrowser : AppCompatActivity() {
                 .show()
         }
         binding.btnLoadMore.setOnClickListener {
-            loadMoreCatalog()
+            catalog.loadMoreCatalog()
         }
         binding.btnBrowseRetry.setOnClickListener {
             when (browseMode) {
@@ -932,8 +1035,7 @@ class VodBrowser : AppCompatActivity() {
     private fun applyYearSelection(nextYear: String?) {
         val yearChanged = nextYear != selectedYear
         selectedYear = nextYear
-        val yearIdx = if (nextYear == null) 0 else (yearOptions.indexOf(nextYear) + 1).coerceAtLeast(0)
-        yearRailAdapter.setSelectedIndex(yearIdx)
+        refreshYearRail()
         renderYearFilterButton()
 
         // 若目前在收藏、紀錄或搜尋頁點選年份，直接切回目前分類並套用年份篩選
@@ -948,7 +1050,43 @@ class VodBrowser : AppCompatActivity() {
         }
     }
 
+    private fun refreshCatalogActions() {
+        val category = browseMode == BrowseMode.CATEGORY
+        binding.catalogActions.visibility = if (category) View.VISIBLE else View.GONE
+        if (!category) return
+        binding.btnCatalogSort.text = getString(R.string.tv_sort, repository.sortMode.label)
+        binding.btnCatalogSort.setOnClickListener { settingsController.showSortDialog() }
+        val enabled = repository.enabledSites()
+        val latest = repository.getWatchHistory().firstOrNull {
+            it.positionSec >= 15 && VodSite.fromId(it.siteId) in enabled &&
+                (selectedSiteFilter == null || it.siteId == selectedSiteFilter?.id)
+        }
+        binding.btnResume.visibility = if (latest == null) View.GONE else View.VISIBLE
+        val height = ((if (isTvUi) 36 else 48) * resources.displayMetrics.density).toInt()
+        listOf(binding.btnResume, binding.btnCatalogSort).forEach { view ->
+            if (view.layoutParams.height != height) view.layoutParams = view.layoutParams.apply { this.height = height }
+        }
+        if (latest == null) {
+            binding.btnResume.setOnClickListener(null)
+            return
+        }
+        val site = VodSite.fromId(latest.siteId) ?: return
+        binding.btnResume.text = getString(R.string.tv_resume, latest.showTitle, latest.episodeTitle, formatDurationSec(latest.positionSec))
+        binding.btnResume.setOnClickListener {
+            returnToResume = true
+            val item = VodItem(site, latest.showTitle, latest.detailUrl, latest.posterUrl)
+            val group = catalogAdapter.submitted.firstOrNull { card ->
+                card.detailUrl == latest.detailUrl || card.alternateSources.any { it.detailUrl == latest.detailUrl }
+            }
+            val alternatives = group?.let { (listOf(it) + it.alternateSources).filter { alt ->
+                alt.detailUrl != latest.detailUrl
+            } }.orEmpty()
+            openDetail(item.copy(alternateSources = alternatives), resume = latest)
+        }
+    }
+
     private fun refreshSubCategoryChips() {
+        refreshCatalogActions()
         val showSubs = browseMode == BrowseMode.CATEGORY
         val isPortraitPhone = !isTvUi && resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
         binding.subCategoryGroup.visibility = if (showSubs) View.VISIBLE else View.GONE
@@ -972,95 +1110,76 @@ class VodBrowser : AppCompatActivity() {
         } else {
             binding.btnYearFilter.isSelected = true
             binding.btnYearFilter.setTextColor(ContextCompat.getColor(this, R.color.vod_on_accent))
-            binding.btnYearFilter.text = getString(R.string.vod_year_selected, yr)
+            binding.btnYearFilter.text = yearLabel(yr)
         }
     }
 
-    private fun showYearFilterDialog() {
-        val labels = buildList {
-            add(getString(R.string.vod_year_all))
-            yearOptions.forEach { add(getString(R.string.vod_year_selected, it)) }
-        }.toTypedArray()
-        val checkedIdx = if (selectedYear == null) 0 else (yearOptions.indexOf(selectedYear) + 1).coerceAtLeast(0)
+    private fun yearLabel(value: String): String =
+        if (value == VodRules.EARLIER) value else getString(R.string.vod_year_selected, value)
 
-        showManagedDialog(
-            AlertDialog.Builder(this)
-                .setTitle(R.string.vod_year_dialog_title)
-                .setSingleChoiceItems(labels, checkedIdx) { dialog, which ->
-                    val nextYear = if (which == 0) null else yearOptions.getOrNull(which - 1)
-                    dialog.dismiss()
-                    applyYearSelection(nextYear)
-                }
-                .setNegativeButton(R.string.vod_close, null)
-                .create()
-        )
+    private fun showYearFilterDialog() {
+        val labels = listOf(getString(R.string.vod_year_all)) + yearOptions.map(::yearLabel)
+        showYearGrid(getString(R.string.vod_year_dialog_title), labels, yearIndex()) { index ->
+            val choice = yearOptions.getOrNull(index - 1)
+            if (choice == VodRules.EARLIER) showEarlierYears() else applyYearSelection(choice)
+        }
+    }
+
+    private fun showEarlierYears(focusGroup: Int? = null) {
+        val groups = VodRules.olderYears(yearOptions.first().toInt())
+        val selected = selectedYear?.toIntOrNull()
+        val active = groups.indexOfFirst { selected in it }
+        val labels = groups.map { if (it.size == 1) it.first().toString() else it.last().toString() + "–" + it.first() }
+        showYearGrid("選擇年代", labels, active, focusGroup ?: active, {
+            if (!isTvUi) showYearFilterDialog()
+        }) { index ->
+            val years = groups[index]
+            showYearGrid("選擇年份", years.map { it.toString() }, years.indexOf(selected),
+                onBack = { showEarlierYears(index) }) { position ->
+                applyYearSelection(years[position].toString())
+            }
+        }
+    }
+
+    private fun showYearGrid(
+        title: String, labels: List<String>, selected: Int, focus: Int = selected,
+        onBack: () -> Unit = {}, pick: (Int) -> Unit,
+    ) {
+        val grid = android.widget.GridLayout(this).apply {
+            columnCount = 2
+            val inset = (12 * resources.displayMetrics.density).toInt()
+            setPadding(inset, inset, inset, inset)
+        }
+        val scroll = android.widget.ScrollView(this).apply { addView(grid) }
+        val dialog = AlertDialog.Builder(this).setTitle(title).setView(scroll)
+            .setNegativeButton("返回") { _, _ -> onBack() }
+            .setOnCancelListener { onBack() }.create()
+        labels.forEachIndexed { index, label ->
+            val button = androidx.appcompat.widget.AppCompatButton(this).apply {
+                text = if (index == selected) "✓ $label" else label
+                isFocusable = true
+                minimumHeight = (48 * resources.displayMetrics.density).toInt()
+                setOnClickListener { dialog.dismiss(); pick(index) }
+            }
+            grid.addView(button, android.widget.GridLayout.LayoutParams().apply {
+                width = 0
+                columnSpec = android.widget.GridLayout.spec(index % 2, 1f)
+                rowSpec = android.widget.GridLayout.spec(index / 2)
+            })
+        }
+        showManagedDialog(dialog)
+        if (isTvUi) grid.getChildAt(focus.coerceIn(labels.indices)).requestFocus()
     }
 
     private fun showSearchDialog() {
-        val dialogBinding = DialogVodSearchBinding.inflate(layoutInflater)
-        dialogBinding.etDialogSearch.setText(activeSearchKeyword)
-
-        val history = repository.getSearchHistory()
-        var dialogRef: AlertDialog? = null
-
-        if (history.isNotEmpty()) {
-            dialogBinding.searchHistorySection.visibility = View.VISIBLE
-            val historyAdapter = VodChipAdapter { _, item ->
-                dialogRef?.dismiss()
-                runSearch(item.label)
-            }
-            dialogBinding.rvDialogSearchHistory.layoutManager =
-                LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
-            dialogBinding.rvDialogSearchHistory.adapter = historyAdapter
-            historyAdapter.submit(history.mapIndexed { i, kw -> VodChipItem("sh_$i", kw) }, activeIndex = -1)
-        } else {
-            dialogBinding.searchHistorySection.visibility = View.GONE
-        }
-
-        val builder = AlertDialog.Builder(this)
-            .setTitle(R.string.vod_search_dialog_title)
-            .setView(dialogBinding.root)
-            .setPositiveButton(R.string.vod_search_btn) { _, _ ->
-                val kw = dialogBinding.etDialogSearch.text?.toString()?.trim().orEmpty()
-                hideKeyboard()
-                if (kw.isNotEmpty()) runSearch(kw)
-            }
-            .setNegativeButton(R.string.vod_close, null)
-
-        if (history.isNotEmpty()) {
-            builder.setNeutralButton(R.string.vod_search_history_clear) { _, _ ->
-                repository.clearSearchHistory()
-                Toast.makeText(this, R.string.vod_search_history_empty, Toast.LENGTH_SHORT).show()
-            }
-        }
-
-        val dialog = builder.create()
-        dialogRef = dialog
-        dialogBinding.etDialogSearch.setOnEditorActionListener { _, actionId, event ->
-            if (actionId == EditorInfo.IME_ACTION_SEARCH ||
-                (event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
-            ) {
-                val kw = dialogBinding.etDialogSearch.text?.toString()?.trim().orEmpty()
-                hideKeyboard()
-                dialog.dismiss()
-                if (kw.isNotEmpty()) runSearch(kw)
-                true
-            } else {
-                false
-            }
-        }
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(
-                ContextCompat.getColor(this, R.color.vod_accent)
-            )
-        }
-        showManagedDialog(dialog)
+        showManagedDialog(createVodSearchDialog(repository, activeSearchKeyword, ::hideKeyboard, ::runSearch))
     }
 
     private fun refreshSiteFilterChips() {
+        val enabled = repository.enabledSites()
         val sites = when (browseMode) {
-            BrowseMode.CATEGORY -> VodSiteParser.supportedSitesFor(selectedCategory, selectedYear)
-            BrowseMode.SEARCH -> VodSite.entries.filter { it.supportsSearch }
+            BrowseMode.CATEGORY -> VodSiteParser.supportedSitesFor(selectedCategory, selectedYear).filter { it in enabled }
+            BrowseMode.SEARCH -> enabled.filter { it.supportsSearch }
             BrowseMode.FAVORITES, BrowseMode.HISTORY -> VodSite.entries.toList()
         }
         activeSiteOptions = sites
@@ -1087,183 +1206,36 @@ class VodBrowser : AppCompatActivity() {
         browseMode = BrowseMode.SEARCH
         activeSearchKeyword = trimmed
         binding.btnSearchClear.visibility = View.VISIBLE
-        binding.tvBrowseHeading.text = "搜尋「$trimmed」"
+        binding.tvBrowseHeading.text = getString(R.string.tv_search, trimmed)
         refreshSubCategoryChips()
         refreshSiteFilterChips()
         switchScreen(ScreenMode.BROWSE)
 
-        catalogJob?.cancel()
-        loadMoreJob?.cancel()
-        nextPageUrls = emptyMap()
-        binding.btnClearHistory.visibility = View.GONE
-        binding.btnLoadMore.visibility = View.GONE
-        binding.rvCatalog.scrollToPosition(0)
-        showBrowseLoading("正在跨站搜尋「$trimmed」…")
-
-        catalogJob = lifecycleScope.launch {
-            try {
-                val page = repository.search(trimmed, selectedSiteFilter) { partial ->
-                    catalogAdapter.submit(partial.items)
-                    hideBrowseOverlay()
-                    binding.tvBrowseStatus.text = "${partial.items.size} 部（載入中…）"
-                }
-                nextPageUrls = page.nextPageUrls
-                catalogAdapter.submit(page.items)
-                page.items.mapNotNull { it.year.toIntOrNull() }.maxOrNull()?.let {
-                    refreshYearOptionsIfNeeded(it)
-                }
-                if (page.items.isEmpty()) {
-                    val hint = if (selectedSiteFilter?.supportsSearch == false) {
-                        "${selectedSiteFilter?.displayName} 不支援站內搜尋，請切換「全部來源」搜尋。"
-                    } else {
-                        "找不到「$trimmed」相關作品，請嘗試縮短關鍵字或切換來源。"
-                    }
-                    showBrowseMessage(hint, showRetry = true)
-                } else {
-                    hideBrowseOverlay()
-                }
-                binding.btnLoadMore.visibility = View.GONE
-                binding.tvBrowseStatus.text = buildBrowseCountText(page.items.size, page.failedSites)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                showBrowseMessage(getString(R.string.vod_load_error), showRetry = true)
-            }
-        }
+        catalog.search(trimmed, CatalogFilter(selectedSiteFilter, null, activeSiteOptions.size, search = true))
     }
 
     private fun loadCategoryCatalog(forceRefresh: Boolean) {
         browseMode = BrowseMode.CATEGORY
+        refreshCatalogActions()
         val categoryTitle = buildCategoryTitleWithYear()
         binding.tvBrowseHeading.text = categoryTitle
-        catalogJob?.cancel()
-        loadMoreJob?.cancel()
-        nextPageUrls = emptyMap()
-        binding.btnClearHistory.visibility = View.GONE
-        binding.btnLoadMore.visibility = View.GONE
-        binding.rvCatalog.scrollToPosition(0)
-
-        catalogJob = lifecycleScope.launch {
-            var hasRenderedCached = false
-            try {
-                // 1. 優先讀取記憶體／磁碟快取秒出畫面，避免每次切頁或冷啟動都轉圈等待
-                if (!forceRefresh) {
-                    val cached = repository.loadCachedCategorySnapshot(
-                        category = selectedCategory,
-                        siteFilter = selectedSiteFilter,
-                        yearFilter = selectedYear,
-                    )
-                    if (cached != null && cached.page.items.isNotEmpty()) {
-                        hasRenderedCached = true
-                        nextPageUrls = cached.page.nextPageUrls
-                        catalogAdapter.submit(cached.page.items)
-                        hideBrowseOverlay()
-                        notifyInitialCatalogReady()
-                        if (!cached.needsRevalidate) {
-                            binding.tvBrowseStatus.text = buildBrowseCountText(
-                                cached.page.items.size,
-                                cached.page.failedSites,
-                            )
-                            return@launch
-                        }
-                        binding.tvBrowseStatus.text = "${cached.page.items.size} 部（背景更新中…）"
-                    }
-                }
-
-                if (!hasRenderedCached) {
-                    showBrowseLoading(getString(R.string.vod_loading))
-                }
-
-                // 2. 背景／即時併發抓最新清單（有快取時全程不擋轉圈，完成後平滑替換）
-                val page = repository.loadCategory(
-                    category = selectedCategory,
-                    siteFilter = selectedSiteFilter,
-                    yearFilter = selectedYear,
-                    forceRefresh = forceRefresh,
-                ) { partial ->
-                    if (!hasRenderedCached || partial.items.size >= catalogAdapter.currentCount()) {
-                        catalogAdapter.submit(partial.items)
-                        hideBrowseOverlay()
-                        notifyInitialCatalogReady()
-                        binding.tvBrowseStatus.text = "${partial.items.size} 部（載入中…）"
-                    }
-                }
-
-                if (page.items.isEmpty() && hasRenderedCached) {
-                    // 網路異常或全站暫時失敗時保留已顯示的舊快取，不洗白畫面
-                    binding.tvBrowseStatus.text = buildBrowseCountText(catalogAdapter.currentCount(), page.failedSites)
-                    return@launch
-                }
-
-                nextPageUrls = page.nextPageUrls
-                catalogAdapter.submit(page.items)
-                page.items.mapNotNull { it.year.toIntOrNull() }.maxOrNull()?.let {
-                    refreshYearOptionsIfNeeded(it)
-                }
-                if (page.items.isEmpty()) {
-                    val hint = if (selectedSiteFilter != null && page.failedSites.isEmpty()) {
-                        "${selectedSiteFilter?.displayName} 目前無「$categoryTitle」作品，請改選「全部來源」或調整年份。"
-                    } else if (selectedYear != null && page.failedSites.isEmpty()) {
-                        "目前找不到「$categoryTitle」作品，請切換其他年份或改選「全部」。"
-                    } else {
-                        getString(R.string.vod_empty_list)
-                    }
-                    showBrowseMessage(hint, showRetry = page.failedSites.isNotEmpty())
-                } else {
-                    hideBrowseOverlay()
-                }
-                binding.btnLoadMore.visibility = View.GONE
-                binding.tvBrowseStatus.text = buildBrowseCountText(page.items.size, page.failedSites)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                if (!hasRenderedCached) {
-                    showBrowseMessage(getString(R.string.vod_load_error), showRetry = true)
-                }
-            }
-        }
+        catalog.category(
+            selectedCategory, categoryTitle, forceRefresh,
+            CatalogFilter(selectedSiteFilter, selectedYear, activeSiteOptions.size, search = false),
+        )
     }
 
     private fun buildCategoryTitleWithYear(): String {
         val base = "${selectedCategory.section.label} · ${selectedCategory.shortLabel}"
         val yr = selectedYear
-        return if (yr.isNullOrBlank()) base else "$base · ${yr}年"
+        return if (yr.isNullOrBlank()) base else "$base · " + yearLabel(yr)
     }
 
-    private fun loadMoreCatalog() {
-        if (isLoadingMore || nextPageUrls.isEmpty()) return
-        isLoadingMore = true
-        binding.btnLoadMore.text = getString(R.string.vod_loading)
-        val targets = nextPageUrls
 
-        loadMoreJob = lifecycleScope.launch {
-            try {
-                val page = repository.loadMore(
-                    nextPageUrls = targets,
-                    isSearch = browseMode == BrowseMode.SEARCH,
-                    deduplicateTitles = selectedSiteFilter == null,
-                    yearFilter = if (browseMode == BrowseMode.CATEGORY) selectedYear else null,
-                )
-                nextPageUrls = page.nextPageUrls
-                catalogAdapter.append(page.items)
-                binding.btnLoadMore.text = getString(R.string.vod_load_more)
-                binding.btnLoadMore.visibility = if (nextPageUrls.isNotEmpty()) View.VISIBLE else View.GONE
-                binding.tvBrowseStatus.text = buildBrowseCountText(catalogAdapter.currentCount(), page.failedSites)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                binding.btnLoadMore.text = getString(R.string.vod_load_more)
-            } finally {
-                isLoadingMore = false
-            }
-        }
-    }
 
     private fun showFavorites() {
-        catalogJob?.cancel()
-        loadMoreJob?.cancel()
+        catalog.cancel()
         browseMode = BrowseMode.FAVORITES
-        nextPageUrls = emptyMap()
         binding.tvBrowseHeading.setText(R.string.vod_favorites)
         refreshSubCategoryChips()
         refreshSiteFilterChips()
@@ -1281,7 +1253,7 @@ class VodBrowser : AppCompatActivity() {
                 title = fav.showTitle,
                 detailUrl = fav.detailUrl,
                 posterUrl = fav.posterUrl,
-                remark = fav.remark,
+                remark = repository.favoriteLabel(fav.detailUrl, fav.remark),
             )
         }
         catalogAdapter.submit(items)
@@ -1290,14 +1262,12 @@ class VodBrowser : AppCompatActivity() {
         } else {
             hideBrowseOverlay()
         }
-        binding.tvBrowseStatus.text = "${items.size} 部"
+        binding.tvBrowseStatus.text = getString(R.string.tv_count, items.size)
     }
 
     private fun showWatchHistory() {
-        catalogJob?.cancel()
-        loadMoreJob?.cancel()
+        catalog.cancel()
         browseMode = BrowseMode.HISTORY
-        nextPageUrls = emptyMap()
         binding.tvBrowseHeading.setText(R.string.vod_history)
         refreshSubCategoryChips()
         refreshSiteFilterChips()
@@ -1329,22 +1299,9 @@ class VodBrowser : AppCompatActivity() {
         } else {
             hideBrowseOverlay()
         }
-        binding.tvBrowseStatus.text = "${items.size} 部"
+        binding.tvBrowseStatus.text = getString(R.string.tv_count, items.size)
     }
 
-    private fun buildBrowseCountText(count: Int, failedSites: List<VodSite>): String {
-        val base = "$count 部"
-        if (failedSites.isEmpty()) return base
-        val failedNames = failedSites.joinToString("/") { it.shortName }
-        return "$base（$failedNames 異常）"
-    }
-
-    private fun showBrowseLoading(message: String) {
-        binding.browseStateOverlay.visibility = View.VISIBLE
-        binding.browseProgress.visibility = View.VISIBLE
-        binding.tvBrowseEmpty.text = message
-        binding.btnBrowseRetry.visibility = View.GONE
-    }
 
     private fun showBrowseMessage(message: String, showRetry: Boolean) {
         binding.browseStateOverlay.visibility = View.VISIBLE
@@ -1434,18 +1391,10 @@ class VodBrowser : AppCompatActivity() {
         }
         binding.btnDetailQuickPlay.setOnClickListener {
             val detail = currentDetail ?: return@setOnClickListener
-            val history = repository.findHistoryForShow(detail.detailUrl)
+            val history = detailHistory(detail)
             if (history != null) {
-                val matchedLineIdx = detail.sourceLines.indexOfFirst { line ->
-                    line.episodes.any { it.playUrl == history.playUrl }
-                }
-                if (matchedLineIdx >= 0) {
-                    selectedDetailLineIndex = matchedLineIdx
-                    detailSourceAdapter.setSelectedIndex(matchedLineIdx)
-                    val ep = detail.sourceLines[matchedLineIdx].episodes.first { it.playUrl == history.playUrl }
-                    startPlayback(ep)
-                    return@setOnClickListener
-                }
+                resumeHistory(detail, history)
+                return@setOnClickListener
             }
             val firstEp = detail.sourceLines.getOrNull(selectedDetailLineIndex)?.episodes?.firstOrNull()
                 ?: detail.sourceLines.firstOrNull()?.episodes?.firstOrNull()
@@ -1457,12 +1406,29 @@ class VodBrowser : AppCompatActivity() {
         }
     }
 
+    private fun detailHistory(detail: VodDetail): VodWatchHistoryItem? =
+        VodRules.latestHistory(repository.getWatchHistory(), detail.detailUrl, currentDetailSiteGroup)
+
+    private fun resumeHistory(detail: VodDetail, history: VodWatchHistoryItem) {
+        val match = VodRules.resumeTarget(detail.sourceLines, history.playUrl, history.episodeTitle, history.cookieSid)
+        if (match == null) {
+            Toast.makeText(this, "原集數已找不到，請重新選集", Toast.LENGTH_SHORT).show()
+            if (isTvUi) focusRecyclerPosition(binding.rvDetailEpisodes, 0, ScreenMode.DETAIL)
+            return
+        }
+        selectedDetailLineIndex = match.first
+        detailSourceAdapter.setSelectedIndex(match.first)
+        startPlayback(match.second, history.positionSec)
+    }
+
     private fun openDetail(
         item: VodItem,
         forceRefresh: Boolean = false,
         preserveSiteGroup: Boolean = false,
+        resume: VodWatchHistoryItem? = null,
     ) {
         currentDetailItem = item
+        selectedEpisodeRangeIndex = 0
         if (!preserveSiteGroup) {
             currentDetailSiteGroup = if (item.alternateSources.isNotEmpty()) {
                 listOf(item) + item.alternateSources
@@ -1479,12 +1445,7 @@ class VodBrowser : AppCompatActivity() {
             val activeIdx = currentDetailSiteGroup.indexOfFirst { it.detailUrl == item.detailUrl }.coerceAtLeast(0)
             detailAltSiteAdapter.submit(
                 currentDetailSiteGroup.map { candidate ->
-                    val label = if (candidate.remark.isNotBlank()) {
-                        "${candidate.site.displayName} · ${candidate.remark}"
-                    } else {
-                        candidate.site.displayName
-                    }
-                    VodChipItem(candidate.detailUrl, label)
+                    VodChipItem(candidate.detailUrl, VodTitle.sourceLabel(candidate))
                 },
                 activeIndex = activeIdx,
             )
@@ -1513,7 +1474,10 @@ class VodBrowser : AppCompatActivity() {
                         hasRenderedCached = true
                         currentDetail = cached.first
                         renderDetail(cached.first, restoreInitialFocus = true)
-                        if (!cached.second) return@launch
+                        if (!cached.second) {
+                            if (resume != null) resumeHistory(cached.first, resume)
+                            return@launch
+                        }
                     }
                 }
                 if (!hasRenderedCached) {
@@ -1524,9 +1488,11 @@ class VodBrowser : AppCompatActivity() {
                     binding.btnDetailRetry.visibility = View.GONE
                 }
                 val detail = repository.loadDetail(item, forceRefresh = forceRefresh)
+                if (screenMode != ScreenMode.DETAIL || currentDetailItem?.detailUrl != item.detailUrl) return@launch
                 if (detail.sourceLines.isNotEmpty() || !hasRenderedCached) {
                     currentDetail = detail
                     renderDetail(detail, restoreInitialFocus = !hasRenderedCached)
+                    if (resume != null && screenMode == ScreenMode.DETAIL) resumeHistory(detail, resume)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1546,6 +1512,7 @@ class VodBrowser : AppCompatActivity() {
     }
 
     private fun renderDetail(detail: VodDetail, restoreInitialFocus: Boolean = true) {
+        repository.markFavoriteRead(detail.detailUrl)
         binding.tvDetailTitle.text = detail.title
         binding.tvDetailSiteBadge.text = detail.site.displayName
         updateFavoriteButton(repository.isFavorite(detail.detailUrl))
@@ -1560,14 +1527,12 @@ class VodBrowser : AppCompatActivity() {
             imageLoader.load(binding.ivDetailPoster, detail.posterUrl, referer = detail.site.baseUrl + "/")
         }
 
-        val history = repository.findHistoryForShow(detail.detailUrl)
+        val history = detailHistory(detail)
         if (history != null) {
             binding.btnDetailQuickPlay.text = getString(R.string.vod_continue_watch, history.episodeTitle)
             if (restoreInitialFocus) {
-                val histLineIdx = detail.sourceLines.indexOfFirst { line ->
-                    line.episodes.any { it.playUrl == history.playUrl }
-                }
-                if (histLineIdx >= 0) selectedDetailLineIndex = histLineIdx
+                VodRules.resumeTarget(detail.sourceLines, history.playUrl, history.episodeTitle, history.cookieSid)
+                    ?.let { selectedDetailLineIndex = it.first }
             }
         } else {
             binding.btnDetailQuickPlay.text = getString(R.string.vod_play_now)
@@ -1598,7 +1563,7 @@ class VodBrowser : AppCompatActivity() {
         renderDetailEpisodes(autoSelectHistoryRange = restoreInitialFocus)
         if (isTvUi && restoreInitialFocus) {
             if (history != null) {
-                binding.btnDetailQuickPlay.post { binding.btnDetailQuickPlay.requestFocus() }
+                binding.btnDetailQuickPlay.post { if (screenMode == ScreenMode.DETAIL) binding.btnDetailQuickPlay.requestFocus() }
             } else {
                 binding.rvDetailEpisodes.post {
                     binding.rvDetailEpisodes.findViewHolderForAdapterPosition(0)?.itemView?.requestFocus()
@@ -1623,8 +1588,10 @@ class VodBrowser : AppCompatActivity() {
         val detail = currentDetail ?: return
         val line = detail.sourceLines.getOrNull(selectedDetailLineIndex) ?: return
         val ordered = if (episodesDescending) line.episodes.reversed() else line.episodes
-        val historyUrl = repository.findHistoryForShow(detail.detailUrl)?.playUrl
-        binding.tvDetailEpisodeHeader.text = "${getString(R.string.vod_episodes_label)}（${ordered.size} 集）"
+        val historyUrl = detailHistory(detail)?.let {
+            VodRules.resumeTarget(listOf(line), it.playUrl, it.episodeTitle)?.second?.playUrl
+        }
+        binding.tvDetailEpisodeHeader.text = getString(R.string.vod_detail_count, ordered.size)
 
         val total = ordered.size
         val displaySlice: List<VodEpisode>
@@ -1640,10 +1607,11 @@ class VodBrowser : AppCompatActivity() {
             val ranges = (0 until pageCount).map { page ->
                 val start = page * EPISODE_PAGE_SIZE + 1
                 val end = ((page + 1) * EPISODE_PAGE_SIZE).coerceAtMost(total)
-                VodChipItem("range_$page", "$start–$end")
+                VodChipItem("range_$page", VodRules.rangeLabel(total, start, end, episodesDescending))
             }
             binding.rvDetailEpisodeRanges.visibility = View.VISIBLE
             detailEpisodeRangeAdapter.submit(ranges, activeIndex = selectedEpisodeRangeIndex)
+            binding.rvDetailEpisodeRanges.scrollToPosition(selectedEpisodeRangeIndex)
 
             val from = selectedEpisodeRangeIndex * EPISODE_PAGE_SIZE
             val to = (from + EPISODE_PAGE_SIZE).coerceAtMost(total)
@@ -1659,7 +1627,8 @@ class VodBrowser : AppCompatActivity() {
             val histPos = displaySlice.indexOfFirst { it.playUrl == historyUrl }
             if (histPos >= 0) {
                 binding.rvDetailEpisodes.post {
-                    binding.rvDetailEpisodes.scrollToPosition(histPos)
+                    (binding.rvDetailEpisodes.layoutManager as? GridLayoutManager)
+                        ?.scrollToPositionWithOffset(histPos, 0)
                 }
             } else if (!autoSelectHistoryRange) {
                 binding.rvDetailEpisodes.scrollToPosition(0)
@@ -1672,12 +1641,36 @@ class VodBrowser : AppCompatActivity() {
     // ==================== 3. WebView 播放頁與來源切換 ====================
 
     private fun setupPlayerUi() {
+        drawers = PlayerDrawers(
+            ui = binding,
+            inPlayer = { screenMode == ScreenMode.PLAYER && !isDestroyed && !isFinishing },
+            prepareOpen = {
+                startupPress.cancel()
+                playerController.cancelPendingPlay()
+                autoNextJob?.cancel()
+                hideControlsJob?.cancel()
+                stopOsdRefreshTicker()
+                hidePlayerOsd()
+                playerController.setWebViewFocusable(false)
+            },
+            restoreControls = { restore ->
+                if (restore) showPlayerControls() else hidePlayerControls(showSmallButton = true)
+            },
+            selectedIndex = { drawer ->
+                if (drawer == PlayerDrawer.SOURCES) currentPlaySourceIndex
+                else {
+                    val url = currentPlayingEpisode?.playUrl
+                    currentDetail?.sourceLines?.getOrNull(selectedDetailLineIndex)?.episodes
+                        ?.indexOfFirst { it.playUrl == url } ?: -1
+                }
+            },
+        )
         val tvLarge = isTvUi && isLargeTvDisplay
         binding.btnPlayerSwitchSource.isSelected = true
 
         playerSourceAdapter = VodPlaySourceAdapter { index, source ->
             selectPlaySource(index, source)
-            closePlayerDrawers(restoreTopBar = false)
+            drawers.close(restoreTopBar = false)
         }
         binding.rvPlayerSources.layoutManager = object : LinearLayoutManager(this) {
             override fun onInterceptFocusSearch(focused: View, direction: Int): View? {
@@ -1690,7 +1683,7 @@ class VodBrowser : AppCompatActivity() {
         binding.rvPlayerSources.adapter = playerSourceAdapter
 
         playerEpisodeAdapter = VodEpisodeAdapter(tvLargeMode = tvLarge, forceDarkStyle = true) { episode ->
-            closePlayerDrawers(restoreTopBar = false)
+            drawers.close(restoreTopBar = false)
             startPlayback(episode)
         }
         binding.rvPlayerEpisodes.layoutManager = createBoundedGridLayoutManager(
@@ -1714,16 +1707,16 @@ class VodBrowser : AppCompatActivity() {
             hidePlayerControls(showSmallButton = true)
         }
         binding.btnPlayerSwitchSource.setOnClickListener {
-            toggleSourceDrawer()
+            drawers.toggle(PlayerDrawer.SOURCES)
         }
         binding.btnCloseSourceDrawer.setOnClickListener {
-            closePlayerDrawers()
+            drawers.close()
         }
         binding.btnPlayerEpisodes.setOnClickListener {
-            toggleEpisodeDrawer()
+            drawers.toggle(PlayerDrawer.EPISODES)
         }
         binding.btnCloseEpisodeDrawer.setOnClickListener {
-            closePlayerDrawers()
+            drawers.close()
         }
         binding.btnPlayerPrevEp.setOnClickListener {
             stepEpisode(-1)
@@ -1732,7 +1725,7 @@ class VodBrowser : AppCompatActivity() {
             stepEpisode(+1)
         }
         binding.btnPlayerSkipIntro.setOnClickListener {
-            seekActivePlayerBy(+90, "跳過片頭 +90 秒")
+            controls.seekActivePlayerBy(+90, "跳過片頭 +90 秒")
             scheduleAutoHideControls()
         }
         binding.btnPlayerSpeed.setOnClickListener {
@@ -1754,10 +1747,12 @@ class VodBrowser : AppCompatActivity() {
             scheduleAutoHideControls()
         }
         binding.btnPlayerWebMode.setOnClickListener {
+            autoNextJob?.cancel()
             val detail = currentDetail
             val src = currentActiveSource
             if (isNativePlayerActive && detail != null && src != null) {
-                val curSec = nativePlayerController.getSnapshot().currentSec
+                val curSec = playbackPosition()
+                recovery.select(currentPlaySourceIndex, automatic = false)
                 hidePlayerControls(showSmallButton = true)
                 showPlayerStatusPill("已切換至網頁模式（按 OK 可播放／暫停）", autoDismissMs = 3000L)
                 playSourceWithDualEngine(detail.site, src, curSec, forceWebView = true)
@@ -1769,46 +1764,54 @@ class VodBrowser : AppCompatActivity() {
             }
         }
         binding.btnPlayerReload.setOnClickListener {
+            val detail = currentDetail ?: return@setOnClickListener
+            val src = currentActiveSource ?: return@setOnClickListener
+            val resume = playbackPosition()
+            val webOnly = !isNativePlayerActive && currentNativeAttemptedWebFallback
+            autoNextJob?.cancel()
+            recovery.select(currentPlaySourceIndex, automatic = false)
+            releaseForSwitch()
             showPlayerStatusPill("正在重新載入目前片源…")
-            val detail = currentDetail
-            val src = currentActiveSource
-            if (isNativePlayerActive && detail != null && src != null) {
-                val curSec = nativePlayerController.getSnapshot().currentSec
-                playSourceWithDualEngine(detail.site, src, curSec, forceWebView = false)
-            } else {
-                playerController.reload()
-            }
+            playSourceWithDualEngine(detail.site, src, resume, forceWebView = webOnly)
             scheduleAutoHideControls()
         }
         binding.btnPlayerCrossSite.setOnClickListener {
             val title = currentDetail?.title ?: currentDetailItem?.title ?: return@setOnClickListener
-            streamExtractJob?.cancel()
-            cancelRemoteScrub()
-            closePlayerDrawers(restoreTopBar = false)
-            hidePlayerStatusPill()
-            hidePlayerOsd()
-            nativePlayerController.stopAndRelease()
-            playerController.stopAndRelease()
-            isNativePlayerActive = false
-            crossSiteSearchTitle(title)
+            val alternatives = currentDetailSiteGroup.filter { it.detailUrl != currentDetail?.detailUrl }
+            if (alternatives.isEmpty()) {
+                closePlayerAndReturnToDetail()
+                crossSiteSearchTitle(title)
+            } else {
+                val labels = alternatives.map(VodTitle::sourceLabel) + "搜尋其他站點"
+                showManagedDialog(AlertDialog.Builder(this)
+                    .setTitle("選擇站點後重新選集")
+                    .setItems(labels.toTypedArray()) { _, index ->
+                        if (screenMode != ScreenMode.PLAYER) return@setItems
+                        closePlayerAndReturnToDetail()
+                        val chosen = alternatives.getOrNull(index)
+                        if (chosen == null) crossSiteSearchTitle(title)
+                        else openDetail(chosen, preserveSiteGroup = true)
+                    }
+                    .setNegativeButton(android.R.string.cancel, null).create())
+            }
         }
         binding.btnOsdRewind.setOnClickListener {
-            stepRemoteScrub(-1)
+            controls.stepRemoteScrub(-1)
             if (binding.playerTopBar.visibility == View.VISIBLE) scheduleAutoHideControls()
         }
         binding.btnOsdPlayPause.setOnClickListener {
-            toggleActivePlayPause()
+            togglePlayback(isTvUi)
             if (binding.playerTopBar.visibility == View.VISIBLE) scheduleAutoHideControls()
         }
         binding.btnOsdForward.setOnClickListener {
-            stepRemoteScrub(+1)
+            controls.stepRemoteScrub(+1)
             if (binding.playerTopBar.visibility == View.VISIBLE) scheduleAutoHideControls()
         }
         binding.sbOsdProgress.setOnFocusChangeListener { _, hasFocus ->
             if (hasFocus) {
-                binding.tvOsdState.text = "左右鍵調整進度 · OK 暫停／播放"
+                binding.tvOsdState.text = getString(R.string.tv_keys)
                 if (binding.playerTopBar.visibility == View.VISIBLE) scheduleAutoHideControls()
-            } else if (isNativePlayerActive && remoteScrubTargetSec < 0 && !isUserDraggingSeekBar) {
+            } else if (isNativePlayerActive && !controls.scrubbing) {
                 val snap = nativePlayerController.getSnapshot()
                 binding.tvOsdState.text = if (snap.isPaused) "已暫停" else "播放中"
             }
@@ -1817,27 +1820,26 @@ class VodBrowser : AppCompatActivity() {
             override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
                 if (!fromUser || lastOsdDurationSec <= 0) return
                 val targetSec = progress.coerceIn(0, lastOsdDurationSec)
-                binding.tvOsdTime.text = "${formatDurationSec(targetSec)} / ${formatDurationSec(lastOsdDurationSec)}"
-                binding.tvOsdState.text = "跳轉至 ${formatDurationSec(targetSec)}"
-                if (!isUserDraggingSeekBar) {
+                binding.tvOsdTime.text = getString(R.string.tv_time, formatDurationSec(targetSec), formatDurationSec(lastOsdDurationSec))
+                binding.tvOsdState.text = getString(R.string.tv_jump, formatDurationSec(targetSec))
+                if (!controls.dragging) {
                     // TV 遙控器焦點位於進度條上按左右微調時走防抖跳轉
-                    scheduleDebouncedSeekTo(targetSec)
+                    controls.scheduleDebouncedSeekTo(targetSec)
                     if (binding.playerTopBar.visibility == View.VISIBLE) scheduleAutoHideControls()
                 }
             }
 
             override fun onStartTrackingTouch(seekBar: SeekBar) {
-                isUserDraggingSeekBar = true
+                controls.beginDrag()
                 hideControlsJob?.cancel()
                 osdHideJob?.cancel()
-                remoteSeekCommitJob?.cancel()
             }
 
             override fun onStopTrackingTouch(seekBar: SeekBar) {
-                isUserDraggingSeekBar = false
+                if (lastOsdDurationSec <= 0) controls.cancelRemoteScrub()
                 if (lastOsdDurationSec > 0) {
                     val targetSec = seekBar.progress.coerceIn(0, lastOsdDurationSec)
-                    commitSeekTo(targetSec)
+                    controls.commitSeekTo(targetSec)
                 }
                 if (binding.playerTopBar.visibility == View.VISIBLE) {
                     scheduleAutoHideControls()
@@ -1848,16 +1850,28 @@ class VodBrowser : AppCompatActivity() {
         })
     }
 
-    private fun startPlayback(episode: VodEpisode) {
+    private fun startPlayback(episode: VodEpisode, resumeOverride: Int? = null) {
         val detail = currentDetail ?: return
+        // Keep the line and episode list that the user selected from the cached detail.
+        detailJob?.cancel()
+        startupPress.cancel()
+        recovery.invalidate()
+        playSourcesJob?.cancel()
         autoNextJob?.cancel()
         streamExtractJob?.cancel()
-        cancelRemoteScrub()
+        hideControlsJob?.cancel()
+        lastOsdDurationSec = 0
+        controls.cancelRemoteScrub()
         hidePlayerOsd()
         imageLoader.trimMemory()
+        if (isNativePlayerActive) nativePlayerController.stopAndRelease() else playerController.stopAndRelease()
+        isNativePlayerActive = false
+        currentResumeSec = 0
+        currentActiveSource = null
         currentPlayingEpisode = episode
+        episodeEnded = false
         switchScreen(ScreenMode.PLAYER)
-        closePlayerDrawers(restoreTopBar = false)
+        drawers.close(restoreTopBar = false)
         playerController.setTheaterMode(true)
         updateWebModeButtonLabel()
         updateSpeedButtonLabel()
@@ -1869,12 +1883,9 @@ class VodBrowser : AppCompatActivity() {
             switchScreen(ScreenMode.DETAIL)
             return
         }
-        currentPlaySources = initialSources
-        val preferredIdx = initialSources.indexOfFirst { it.playUrl == episode.playUrl }.coerceAtLeast(0)
+        val preferredIdx = VodRules.preferredSource(initialSources, episode, detail.sourceLines.getOrNull(selectedDetailLineIndex))
         val activeSource = initialSources.getOrNull(preferredIdx) ?: return
-        currentPlaySourceIndex = preferredIdx
-        triedSourceIndices.clear()
-        triedSourceIndices.add(preferredIdx)
+        recovery.start(initialSources, preferredIdx, detail.site.id)
 
         updatePlayerHeader(detail, episode, activeSource)
         updatePrevNextButtons()
@@ -1883,18 +1894,18 @@ class VodBrowser : AppCompatActivity() {
         val currentLineEpisodes = detail.sourceLines.getOrNull(selectedDetailLineIndex)?.episodes.orEmpty()
         playerEpisodeAdapter.submit(currentLineEpisodes, activeUrl = episode.playUrl)
 
-        val savedHistory = repository.findHistoryForShow(detail.detailUrl)
-        val resumeSec = if (savedHistory?.playUrl == episode.playUrl && savedHistory.positionSec >= 15) {
-            savedHistory.positionSec
-        } else {
-            0
-        }
+        val savedHistory = detailHistory(detail)
+        val resumeSec = (resumeOverride ?: savedHistory?.takeIf { saved ->
+            val line = detail.sourceLines.getOrNull(selectedDetailLineIndex) ?: return@takeIf false
+            VodRules.resumeTarget(listOf(line), saved.playUrl, saved.episodeTitle)?.second?.playUrl == episode.playUrl
+        }?.positionSec)?.takeIf { it >= 15 } ?: 0
 
-        playSourcesJob?.cancel()
+        currentResumeSec = resumeSec
         prefetchNextEpJob?.cancel()
         if (detail.site == VodSite.DRAMAQ_XYZ || detail.site == VodSite.DRAMASQ_IO) {
             if (isTvUi) hidePlayerControls(showSmallButton = true) else showPlayerControls()
             showPlayerStatusPill("正在解析 ${detail.title} · ${episode.title} 可用片源…")
+            val attempt = recovery.beginAttempt()
             playSourcesJob = lifecycleScope.launch {
                 val dynamicSources = try {
                     repository.loadDynamicPlaySources(detail.site, episode.playUrl)
@@ -1903,12 +1914,11 @@ class VodBrowser : AppCompatActivity() {
                 } catch (_: Exception) {
                     emptyList()
                 }
-                if (currentPlayingEpisode?.playUrl != episode.playUrl) return@launch
+                lifecycle.withResumed { Unit }
+                if (!recovery.accepts(attempt) || screenMode != ScreenMode.PLAYER ||
+                    currentPlayingEpisode !== episode) return@launch
                 if (dynamicSources.isNotEmpty()) {
-                    currentPlaySources = dynamicSources
-                    currentPlaySourceIndex = 0
-                    triedSourceIndices.clear()
-                    triedSourceIndices.add(0)
+                    recovery.start(dynamicSources, 0, detail.site.id)
                     playerSourceAdapter.submit(dynamicSources, 0)
                     updatePlayerHeader(detail, episode, dynamicSources[0])
                     saveWatchHistory(detail, episode, dynamicSources[0])
@@ -1935,11 +1945,38 @@ class VodBrowser : AppCompatActivity() {
         }
     }
 
+    private fun playbackPosition(): Int {
+        if (episodeEnded) return 0
+        val observed = if (isNativePlayerActive) nativePlayerController.getSnapshot().currentSec
+            else playerController.lastKnownPositionSec
+        return recovery.resumePosition(observed, currentResumeSec)
+    }
+
+    private fun releaseForSwitch() {
+        startupPress.cancel()
+        recovery.invalidate()
+        streamExtractJob?.cancel()
+        controls.cancelRemoteScrub()
+        stopOsdRefreshTicker()
+        if (isNativePlayerActive) nativePlayerController.stopAndRelease() else playerController.stopAndRelease()
+        isNativePlayerActive = false
+    }
+
     private fun selectPlaySource(index: Int, source: VodPlaySource, isAutoFallback: Boolean = false) {
         val detail = currentDetail ?: return
         val episode = currentPlayingEpisode ?: return
-        currentPlaySourceIndex = index
-        triedSourceIndices.add(index)
+        if (screenMode != ScreenMode.PLAYER || currentPlaySources.getOrNull(index) !== source) return
+        if (playSourcesJob?.isActive == true && currentActiveSource == null) return
+        autoNextJob?.cancel()
+        if (!episodeEnded && !isAutoFallback && !recovery.exhausted && index == currentPlaySourceIndex && currentActiveSource === source &&
+            (isNativePlayerActive || playerController.lastKnownPositionSec > 0)) {
+            showPlayerControls()
+            return
+        }
+        currentResumeSec = playbackPosition()
+        releaseForSwitch()
+        playSourcesJob?.cancel()
+        recovery.select(index, automatic = isAutoFallback)
         playerSourceAdapter.submit(currentPlaySources, index)
         updatePlayerHeader(detail, episode, source)
         saveWatchHistory(detail, episode, source)
@@ -1967,7 +2004,9 @@ class VodBrowser : AppCompatActivity() {
         resumeSec: Int,
         forceWebView: Boolean,
     ) {
+        val attempt = recovery.beginAttempt()
         streamExtractJob?.cancel()
+        episodeEnded = false
         currentActiveSource = source
         currentResumeSec = resumeSec
         currentNativeAttemptedWebFallback = forceWebView
@@ -1985,7 +2024,9 @@ class VodBrowser : AppCompatActivity() {
             } catch (_: Exception) {
                 null
             }
-            if (screenMode != ScreenMode.PLAYER || currentActiveSource !== source) return@launch
+            lifecycle.withResumed { Unit }
+            if (!recovery.accepts(attempt) || screenMode != ScreenMode.PLAYER ||
+                currentActiveSource !== source) return@launch
             if (extracted != null) {
                 startNativeEngine(extracted, resumeSec)
             } else {
@@ -1995,7 +2036,7 @@ class VodBrowser : AppCompatActivity() {
     }
 
     private fun startNativeEngine(stream: VodExtractedStream, resumeSec: Int) {
-        cancelRemoteScrub()
+        controls.cancelRemoteScrub()
         playerController.sniffingEnabled = false
         playerController.stopAndRelease()
         isNativePlayerActive = true
@@ -2015,7 +2056,7 @@ class VodBrowser : AppCompatActivity() {
         resumeSec: Int,
         enableSniffing: Boolean,
     ) {
-        cancelRemoteScrub()
+        controls.cancelRemoteScrub()
         stopOsdRefreshTicker()
         nativePlayerController.stopAndRelease()
         isNativePlayerActive = false
@@ -2027,12 +2068,20 @@ class VodBrowser : AppCompatActivity() {
         refreshCurrentPlayerHeader()
         playerController.setPlaybackRate(SPEED_STEPS[speedIndex])
         playerController.play(site, source, resumePositionSec = resumeSec)
+        startupPress.take(android.os.SystemClock.uptimeMillis())?.let { pressedAt ->
+            playerController.continueStartupPress(pressedAt) { showPlayerStatusPill(it, 1800L) }
+        }
+        if (isTvUi && screenMode == ScreenMode.PLAYER &&
+            !drawers.isOpen) {
+            hidePlayerControls(showSmallButton = false)
+        }
     }
 
     private fun promoteSniffedStreamToNative(stream: VodExtractedStream) {
         if (screenMode != ScreenMode.PLAYER || isNativePlayerActive) return
-        if (currentNativeAttemptedWebFallback) return
+        if (currentNativeAttemptedWebFallback || recovery.exhausted) return
         showPlayerStatusPill("已切換至原生硬體解碼播放…", autoDismissMs = 2400L)
+        currentResumeSec = playbackPosition()
         startNativeEngine(stream, currentResumeSec)
     }
 
@@ -2040,7 +2089,9 @@ class VodBrowser : AppCompatActivity() {
         if (screenMode != ScreenMode.PLAYER || !isNativePlayerActive) return
         val detail = currentDetail
         val source = currentActiveSource
-        if (!currentNativeAttemptedWebFallback && detail != null && source != null) {
+        currentResumeSec = playbackPosition()
+        val stalled = reason == VodNativePlayerController.STALL_TIMEOUT
+        if (detail != null && source != null && recovery.shouldTryWeb(stalled, currentNativeAttemptedWebFallback)) {
             currentNativeAttemptedWebFallback = true
             showPlayerStatusPill("原生硬解切換為網頁模式保底播放…", autoDismissMs = 3000L)
             startWebViewEngine(detail.site, source, currentResumeSec, enableSniffing = false)
@@ -2049,108 +2100,6 @@ class VodBrowser : AppCompatActivity() {
         handleSourceStalled(reason)
     }
 
-    private fun toggleActivePlayPause() {
-        if (isNativePlayerActive) {
-            nativePlayerController.togglePlayPause { snap ->
-                showPlayerOsd(if (snap.isPaused) "已暫停" else "播放中", snap)
-                saveCurrentPlaybackProgress(snap)
-            }
-        } else {
-            playerController.togglePlayPause(
-                onSnapshot = { snap ->
-                    showPlayerOsd(if (snap.isPaused) "已暫停" else "播放中", snap)
-                },
-                onFallbackTapped = { hint ->
-                    showPlayerStatusPill(hint, autoDismissMs = 1800L)
-                },
-            )
-        }
-    }
-
-    private fun seekActivePlayerBy(deltaSeconds: Int, label: String) {
-        cancelRemoteScrub()
-        if (isNativePlayerActive) {
-            nativePlayerController.seekBy(deltaSeconds) { snap ->
-                showPlayerOsd(label, snap)
-                saveCurrentPlaybackProgress(snap)
-            }
-        } else {
-            playerController.seekBy(deltaSeconds) { snap ->
-                showPlayerOsd(label, snap)
-                saveCurrentPlaybackProgress(snap)
-            }
-        }
-    }
-
-    /**
-     * TV Box 遙控器左右鍵／快進退加速預覽跳轉：
-     * - 單按 ±10 秒；1.2 秒內連按 4 次起加速至 ±30 秒、8 次起加速至 ±60 秒
-     * - 立即更新進度條與目標時間預覽，停手 350ms 後一次執行 seekTo，避免 HLS 重複重新緩衝
-     */
-    private fun stepRemoteScrub(direction: Int) {
-        if (!isNativePlayerActive) {
-            seekActivePlayerBy(direction * 10, if (direction > 0) "快轉 10 秒" else "倒退 10 秒")
-            return
-        }
-        val now = System.currentTimeMillis()
-        if (direction == remoteScrubDirection && now - remoteScrubLastPressMs <= 1200L) {
-            remoteScrubStreak++
-        } else {
-            remoteScrubDirection = direction
-            remoteScrubStreak = 1
-        }
-        remoteScrubLastPressMs = now
-
-        val stepSec = when {
-            remoteScrubStreak >= 8 -> 60
-            remoteScrubStreak >= 4 -> 30
-            else -> 10
-        }
-        val snap = nativePlayerController.getSnapshot()
-        val baseSec = if (remoteScrubTargetSec >= 0) remoteScrubTargetSec else snap.currentSec
-        val maxSec = if (snap.durationSec > 0) (snap.durationSec - 1).coerceAtLeast(0) else Int.MAX_VALUE
-        val targetSec = (baseSec + direction * stepSec).coerceIn(0, maxSec)
-        remoteScrubTargetSec = targetSec
-
-        val label = if (direction > 0) "快轉 +${stepSec} 秒" else "倒退 -${stepSec} 秒"
-        showPlayerOsd(label, snap.copy(currentSec = targetSec))
-        scheduleDebouncedSeekTo(targetSec)
-    }
-
-    private fun scheduleDebouncedSeekTo(targetSec: Int) {
-        remoteSeekCommitJob?.cancel()
-        remoteSeekCommitJob = lifecycleScope.launch {
-            delay(350L)
-            commitSeekTo(targetSec)
-        }
-    }
-
-    private fun commitSeekTo(targetSec: Int) {
-        remoteSeekCommitJob?.cancel()
-        remoteScrubTargetSec = -1
-        if (screenMode != ScreenMode.PLAYER) return
-        if (isNativePlayerActive) {
-            nativePlayerController.seekTo(targetSec) { snap ->
-                renderOsdSnapshot(if (snap.isPaused) "已暫停" else "播放中", snap)
-                saveCurrentPlaybackProgress(snap)
-            }
-        } else {
-            playerController.seekTo(targetSec) { snap ->
-                renderOsdSnapshot(if (snap.isPaused) "已暫停" else "播放中", snap)
-                saveCurrentPlaybackProgress(snap)
-            }
-        }
-    }
-
-    private fun cancelRemoteScrub() {
-        remoteSeekCommitJob?.cancel()
-        remoteSeekCommitJob = null
-        remoteScrubTargetSec = -1
-        remoteScrubStreak = 0
-        remoteScrubDirection = 0
-        remoteScrubLastPressMs = 0L
-        isUserDraggingSeekBar = false
-    }
 
     private fun refreshCurrentPlayerHeader() {
         val detail = currentDetail ?: return
@@ -2160,12 +2109,15 @@ class VodBrowser : AppCompatActivity() {
     }
 
     private fun handleSourceStalled(reason: String) {
-        if (screenMode != ScreenMode.PLAYER) return
-        val nextIndex = currentPlaySources.indices.firstOrNull { it !in triedSourceIndices }
+        if (screenMode != ScreenMode.PLAYER || recovery.exhausted) return
+        recovery.record(false)
+        val nextIndex = recovery.nextIndex()
         if (nextIndex != null) {
             val nextSource = currentPlaySources[nextIndex]
             selectPlaySource(nextIndex, nextSource, isAutoFallback = true)
         } else {
+            recovery.fail()
+            startupPress.cancel()
             showPlayerControls()
             showPlayerStatusPill("本站片源暫無法起播（$reason），可點「切換來源」或跨站搜尋", autoDismissMs = 5500L)
         }
@@ -2195,14 +2147,34 @@ class VodBrowser : AppCompatActivity() {
         }
     }
 
+    private fun togglePlayback(remote: Boolean, command: PlaybackCommand = PlaybackCommand.TOGGLE) {
+        if (command != PlaybackCommand.TOGGLE) startupPress.cancel()
+        if (remote && command == PlaybackCommand.TOGGLE && !isNativePlayerActive &&
+            (playSourcesJob?.isActive == true || streamExtractJob?.isActive == true)) {
+            if (startupPress.remember(android.os.SystemClock.uptimeMillis())) {
+                showPlayerStatusPill("正在解析片源，無須再按 OK", 1800L)
+            }
+            return
+        }
+        if (episodeEnded) {
+            autoNextJob?.cancel()
+            if (command == PlaybackCommand.PAUSE) {
+                hidePlayerStatusPill()
+                showPlayerControls()
+                return
+            }
+            currentPlayingEpisode?.let { startPlayback(it, resumeOverride = 0) }
+        } else {
+            controls.applyPlaybackCommand(command, remote)
+        }
+    }
+
     private fun stepEpisode(delta: Int) {
         val detail = currentDetail ?: return
         val episode = currentPlayingEpisode ?: return
         val episodes = detail.sourceLines.getOrNull(selectedDetailLineIndex)?.episodes ?: return
-        val currentIdx = episodes.indexOfFirst { it.playUrl == episode.playUrl }
-        if (currentIdx < 0) return
-        val nextIdx = currentIdx + delta
-        if (nextIdx !in episodes.indices) {
+        val next = VodRules.adjacentEpisode(episodes, episode, delta)
+        if (next == null) {
             Toast.makeText(
                 this,
                 if (delta > 0) "已是最後一集" else "已是第一集",
@@ -2210,27 +2182,28 @@ class VodBrowser : AppCompatActivity() {
             ).show()
             return
         }
-        startPlayback(episodes[nextIdx])
+        startPlayback(next)
     }
 
     private fun updatePlayerHeader(detail: VodDetail, episode: VodEpisode, source: VodPlaySource) {
-        binding.tvPlayerTitle.text = "${detail.title} · ${episode.title}"
+        binding.tvPlayerTitle.text = getString(R.string.tv_pair, detail.title, episode.title)
         val sourceCountHint = if (currentPlaySources.size > 1) {
             " (${currentPlaySourceIndex + 1}/${currentPlaySources.size})"
         } else {
             ""
         }
         val engineTag = if (isNativePlayerActive) "[硬解] " else "[網頁] "
-        binding.tvPlayerSubtitle.text = "$engineTag${detail.site.shortName} · ${source.label}$sourceCountHint"
+        binding.btnPlayerCrossSite.text = if (currentDetailSiteGroup.size > 1)
+            "切換來源（" + currentDetailSiteGroup.size + " 個）" else getString(R.string.vod_cross_site_fallback)
+        binding.tvPlayerSubtitle.text = getString(R.string.tv_source, engineTag, detail.site.shortName, source.label, sourceCountHint)
     }
 
     private fun updatePrevNextButtons() {
         val detail = currentDetail ?: return
         val episode = currentPlayingEpisode ?: return
         val episodes = detail.sourceLines.getOrNull(selectedDetailLineIndex)?.episodes.orEmpty()
-        val idx = episodes.indexOfFirst { it.playUrl == episode.playUrl }
-        binding.btnPlayerPrevEp.alpha = if (idx > 0) 1.0f else 0.4f
-        binding.btnPlayerNextEp.alpha = if (idx in 0 until episodes.lastIndex) 1.0f else 0.4f
+        binding.btnPlayerPrevEp.alpha = if (VodRules.adjacentEpisode(episodes, episode, -1) != null) 1.0f else 0.4f
+        binding.btnPlayerNextEp.alpha = if (VodRules.adjacentEpisode(episodes, episode, 1) != null) 1.0f else 0.4f
     }
 
     private fun updateWebModeButtonLabel() {
@@ -2262,93 +2235,39 @@ class VodBrowser : AppCompatActivity() {
     }
 
     private fun handleEpisodePlaybackEnded() {
-        if (screenMode != ScreenMode.PLAYER) return
+        if (screenMode != ScreenMode.PLAYER || episodeEnded) return
         val detail = currentDetail ?: return
         val episode = currentPlayingEpisode ?: return
+        episodeEnded = true
+        currentResumeSec = 0
+        repository.updateWatchProgress(detail.detailUrl, episode.playUrl, 0, 0, ended = true)
         val episodes = detail.sourceLines.getOrNull(selectedDetailLineIndex)?.episodes ?: return
-        val idx = episodes.indexOfFirst { it.playUrl == episode.playUrl }
-        if (idx !in 0 until episodes.lastIndex) return
-        val nextEp = episodes[idx + 1]
+        val nextEp = VodRules.adjacentEpisode(episodes, episode, 1)
+        if (nextEp == null) {
+            if (!drawers.isOpen && activeDialog?.isShowing != true) {
+                showPlayerControls()
+                if (isTvUi) binding.btnPlayerEpisodes.requestFocus()
+            }
+            return
+        }
+        if (drawers.isOpen || activeDialog?.isShowing == true) return
         showPlayerStatusPill(getString(R.string.vod_auto_next_toast), autoDismissMs = 2600L)
         autoNextJob?.cancel()
         autoNextJob = lifecycleScope.launch {
             delay(2500L)
-            if (screenMode == ScreenMode.PLAYER && currentPlayingEpisode?.playUrl == episode.playUrl) {
+            if (interaction.allowAutoNext(
+                    isActivityResumed, screenMode == ScreenMode.PLAYER && currentPlayingEpisode === episode,
+                    drawers.isOpen, activeDialog?.isShowing == true,
+                )) {
                 startPlayback(nextEp)
             }
         }
     }
 
-    private fun toggleSourceDrawer() {
-        if (binding.playerSourceDrawer.visibility == View.VISIBLE) {
-            closePlayerDrawers()
-        } else {
-            val openedFromTopBar = binding.playerTopBar.visibility == View.VISIBLE
-            drawerReturnFocusView = if (openedFromTopBar) binding.btnPlayerSwitchSource else null
-            hideControlsJob?.cancel()
-            stopOsdRefreshTicker()
-            hidePlayerOsd()
-            binding.playerTopBar.visibility = View.GONE
-            binding.btnPlayerShowControls.visibility = View.GONE
-            binding.playerEpisodeDrawer.visibility = View.GONE
-            binding.playerSourceDrawer.visibility = View.VISIBLE
-            playerController.setWebViewFocusable(false)
-            binding.rvPlayerSources.post {
-                binding.rvPlayerSources.findViewHolderForAdapterPosition(currentPlaySourceIndex)?.itemView?.requestFocus()
-                    ?: binding.btnCloseSourceDrawer.requestFocus()
-            }
-        }
-    }
 
-    private fun toggleEpisodeDrawer() {
-        if (binding.playerEpisodeDrawer.visibility == View.VISIBLE) {
-            closePlayerDrawers()
-        } else {
-            val openedFromTopBar = binding.playerTopBar.visibility == View.VISIBLE
-            drawerReturnFocusView = if (openedFromTopBar) binding.btnPlayerEpisodes else null
-            hideControlsJob?.cancel()
-            stopOsdRefreshTicker()
-            hidePlayerOsd()
-            binding.playerTopBar.visibility = View.GONE
-            binding.btnPlayerShowControls.visibility = View.GONE
-            binding.playerSourceDrawer.visibility = View.GONE
-            binding.playerEpisodeDrawer.visibility = View.VISIBLE
-            playerController.setWebViewFocusable(false)
-            val episodes = currentDetail?.sourceLines?.getOrNull(selectedDetailLineIndex)?.episodes.orEmpty()
-            val activeIdx = currentPlayingEpisode?.let { ep ->
-                episodes.indexOfFirst { it.playUrl == ep.playUrl }
-            } ?: -1
-            if (activeIdx >= 0) {
-                binding.rvPlayerEpisodes.scrollToPosition(activeIdx)
-            }
-            binding.rvPlayerEpisodes.post {
-                val target = if (activeIdx >= 0) {
-                    binding.rvPlayerEpisodes.findViewHolderForAdapterPosition(activeIdx)?.itemView
-                } else {
-                    null
-                }
-                (target ?: binding.btnCloseEpisodeDrawer).requestFocus()
-            }
-        }
-    }
-
-    private fun closePlayerDrawers(restoreTopBar: Boolean = true) {
-        val returnFocus = drawerReturnFocusView
-        drawerReturnFocusView = null
-        binding.playerSourceDrawer.visibility = View.GONE
-        binding.playerEpisodeDrawer.visibility = View.GONE
-        if (screenMode == ScreenMode.PLAYER) {
-            if (restoreTopBar && returnFocus != null) {
-                showPlayerControls()
-                returnFocus.post { returnFocus.requestFocus() }
-            } else {
-                hidePlayerControls(showSmallButton = true)
-            }
-        }
-    }
 
     private fun showPlayerControls() {
-        if (screenMode != ScreenMode.PLAYER) return
+        if (screenMode != ScreenMode.PLAYER || drawers.isOpen) return
         binding.playerTopBar.visibility = View.VISIBLE
         binding.btnPlayerShowControls.visibility = View.GONE
         playerController.setWebViewFocusable(false)
@@ -2364,11 +2283,10 @@ class VodBrowser : AppCompatActivity() {
         binding.playerTopBar.visibility = View.GONE
         binding.btnPlayerShowControls.visibility =
             if (showSmallButton && !isTvUi && screenMode == ScreenMode.PLAYER) View.VISIBLE else View.GONE
-        if (!isUserDraggingSeekBar && remoteSeekCommitJob?.isActive != true) {
+        if (!controls.dragging && !controls.pending) {
             hidePlayerOsd()
         }
-        if (binding.playerSourceDrawer.visibility != View.VISIBLE &&
-            binding.playerEpisodeDrawer.visibility != View.VISIBLE
+        if (!drawers.isOpen
         ) {
             playerController.setWebViewFocusable(true)
         }
@@ -2376,18 +2294,16 @@ class VodBrowser : AppCompatActivity() {
 
     private fun scheduleAutoHideControls() {
         hideControlsJob?.cancel()
-        if (binding.playerSourceDrawer.visibility == View.VISIBLE ||
-            binding.playerEpisodeDrawer.visibility == View.VISIBLE ||
-            isUserDraggingSeekBar
+        if (drawers.isOpen ||
+            controls.dragging
         ) {
             return
         }
         hideControlsJob = lifecycleScope.launch {
             delay(6500L)
             if (screenMode == ScreenMode.PLAYER &&
-                !isUserDraggingSeekBar &&
-                binding.playerSourceDrawer.visibility != View.VISIBLE &&
-                binding.playerEpisodeDrawer.visibility != View.VISIBLE
+                !controls.dragging &&
+                !drawers.isOpen
             ) {
                 hidePlayerControls(showSmallButton = true)
             }
@@ -2412,7 +2328,7 @@ class VodBrowser : AppCompatActivity() {
                 binding.playerTopBar.visibility == View.VISIBLE
             ) {
                 delay(1000L)
-                if (!isUserDraggingSeekBar && remoteScrubTargetSec < 0) {
+                if (!controls.scrubbing) {
                     val snap = nativePlayerController.getSnapshot()
                     renderOsdSnapshot(if (snap.isPaused) "已暫停" else "播放中", snap)
                 }
@@ -2446,7 +2362,7 @@ class VodBrowser : AppCompatActivity() {
                 binding.sbOsdProgress.max = snapshot.durationSec
             }
             binding.sbOsdProgress.keyProgressIncrement = 10.coerceAtMost(snapshot.durationSec)
-            if (!isUserDraggingSeekBar) {
+            if (!controls.dragging) {
                 binding.sbOsdProgress.progress = snapshot.currentSec.coerceIn(0, snapshot.durationSec)
             }
         } else {
@@ -2459,8 +2375,8 @@ class VodBrowser : AppCompatActivity() {
         osdHideJob?.cancel()
         osdHideJob = lifecycleScope.launch {
             delay(2600L)
-            if (!isUserDraggingSeekBar &&
-                remoteSeekCommitJob?.isActive != true &&
+            if (!controls.dragging &&
+                !controls.pending &&
                 binding.playerTopBar.visibility != View.VISIBLE
             ) {
                 hidePlayerOsd()
@@ -2480,9 +2396,7 @@ class VodBrowser : AppCompatActivity() {
         val detail = currentDetail ?: return
         val episode = currentPlayingEpisode ?: return
         val episodes = detail.sourceLines.getOrNull(selectedDetailLineIndex)?.episodes ?: return
-        val idx = episodes.indexOfFirst { it.playUrl == episode.playUrl }
-        if (idx !in 0 until episodes.lastIndex) return
-        val nextEp = episodes[idx + 1]
+        val nextEp = VodRules.adjacentEpisode(episodes, episode, 1) ?: return
         prefetchNextEpJob?.cancel()
         prefetchNextEpJob = lifecycleScope.launch {
             repository.prefetchNextEpisodeSources(detail.site, nextEp.playUrl)
@@ -2490,6 +2404,8 @@ class VodBrowser : AppCompatActivity() {
     }
 
     private fun saveCurrentPlaybackProgress(snapshot: VodPlaybackSnapshot) {
+        if (episodeEnded) return
+        if (snapshot.currentSec > 0) currentResumeSec = snapshot.currentSec
         val detail = currentDetail ?: return
         val episode = currentPlayingEpisode ?: return
         repository.updateWatchProgress(
@@ -2501,7 +2417,7 @@ class VodBrowser : AppCompatActivity() {
     }
 
     private fun captureAndSaveCurrentProgress(onCaptured: (() -> Unit)? = null) {
-        if (screenMode != ScreenMode.PLAYER) {
+        if (screenMode != ScreenMode.PLAYER || episodeEnded) {
             onCaptured?.invoke()
             return
         }
@@ -2522,7 +2438,15 @@ class VodBrowser : AppCompatActivity() {
             onCaptured?.invoke()
             return
         }
+        // WebView may be destroyed before its asynchronous snapshot comes back.
+        val lastKnown = playerController.lastKnownPositionSec
+        if (lastKnown > 0) {
+            val saved = repository.findHistoryForShow(detail.detailUrl)
+            val duration = saved?.takeIf { it.playUrl == episode.playUrl }?.durationSec ?: 0
+            repository.updateWatchProgress(detail.detailUrl, episode.playUrl, lastKnown, duration)
+        }
         playerController.queryPlaybackSnapshot { snap ->
+            if (episodeEnded || currentPlayingEpisode !== episode) return@queryPlaybackSnapshot
             repository.updateWatchProgress(
                 detailUrl = detail.detailUrl,
                 playUrl = episode.playUrl,
@@ -2542,23 +2466,37 @@ class VodBrowser : AppCompatActivity() {
     }
 
     private fun closePlayerAndReturnToDetail() {
+        if (screenMode != ScreenMode.PLAYER) return
         captureAndSaveCurrentProgress()
+        startupPress.cancel()
+        recovery.invalidate()
+        currentActiveSource = null
         playSourcesJob?.cancel()
         streamExtractJob?.cancel()
         prefetchNextEpJob?.cancel()
         autoNextJob?.cancel()
         hideControlsJob?.cancel()
-        cancelRemoteScrub()
+        controls.cancelRemoteScrub()
         hidePlayerStatusPill()
         hidePlayerOsd()
-        closePlayerDrawers(restoreTopBar = false)
+        switchScreen(ScreenMode.DETAIL)
+        drawers.close(restoreTopBar = false)
+        binding.playerTopBar.visibility = View.GONE
+        binding.btnPlayerShowControls.visibility = View.GONE
+        currentPlayingEpisode = null
+        currentResumeSec = 0
+        lastOsdDurationSec = 0
         nativePlayerController.stopAndRelease()
         playerController.stopAndRelease()
         isNativePlayerActive = false
-        switchScreen(ScreenMode.DETAIL)
+        currentDetail?.let { detail ->
+            detailHistory(detail)?.let {
+                binding.btnDetailQuickPlay.text = getString(R.string.vod_continue_watch, it.episodeTitle)
+            }
+        }
         renderDetailEpisodes(autoSelectHistoryRange = true)
         if (isTvUi) {
-            binding.btnDetailQuickPlay.post { binding.btnDetailQuickPlay.requestFocus() }
+            binding.btnDetailQuickPlay.post { if (screenMode == ScreenMode.DETAIL && currentDetail != null) binding.btnDetailQuickPlay.requestFocus() }
         }
     }
 
@@ -2585,6 +2523,7 @@ class VodBrowser : AppCompatActivity() {
                 sourceName = source.label,
                 cookieSid = source.cookieSid,
                 updatedAt = System.currentTimeMillis(),
+                positionSec = currentResumeSec,
             )
         )
     }
@@ -2599,6 +2538,26 @@ class VodBrowser : AppCompatActivity() {
         applyOrientationForCurrentMode()
     }
 
+    private fun restoreBrowsePosition() {
+        if (returnToResume) {
+            if (isTvUi) binding.btnResume.post {
+                if (screenMode == ScreenMode.BROWSE && !binding.btnResume.requestFocus()) focusCatalogPosition(0)
+            }
+            return
+        }
+        val url = returnCardUrl ?: return
+        catalogAdapter.afterCommit {
+            if (screenMode != ScreenMode.BROWSE || catalogAdapter.currentCount() == 0) return@afterCommit
+            val found = VodRules.indexOfCard(catalogAdapter.submitted, url)
+            val target = if (found >= 0) found else lastFocusedCatalogPos.coerceIn(0, catalogAdapter.currentCount() - 1)
+            val manager = binding.rvCatalog.layoutManager as GridLayoutManager
+            manager.scrollToPositionWithOffset(target, returnCardOffset)
+            if (isTvUi) binding.rvCatalog.postOnAnimation {
+                if (screenMode == ScreenMode.BROWSE) focusCatalogPosition(target)
+            }
+        }
+    }
+
     private fun setupBackHandler() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -2611,9 +2570,8 @@ class VodBrowser : AppCompatActivity() {
         when (screenMode) {
             ScreenMode.PLAYER -> {
                 when {
+                    drawers.isOpen -> drawers.close()
                     playerController.isInCustomFullscreen -> playerController.exitCustomFullscreen()
-                    binding.playerSourceDrawer.visibility == View.VISIBLE ||
-                        binding.playerEpisodeDrawer.visibility == View.VISIBLE -> closePlayerDrawers()
                     binding.playerTopBar.visibility == View.VISIBLE -> hidePlayerControls(showSmallButton = true)
                     else -> closePlayerAndReturnToDetail()
                 }
@@ -2622,15 +2580,13 @@ class VodBrowser : AppCompatActivity() {
             ScreenMode.DETAIL -> {
                 detailJob?.cancel()
                 switchScreen(ScreenMode.BROWSE)
+                refreshCatalogActions()
                 when (browseMode) {
                     BrowseMode.FAVORITES -> showFavorites()
                     BrowseMode.HISTORY -> showWatchHistory()
-                    else -> if (isTvUi) {
-                        binding.rvCatalog.post {
-                            binding.rvCatalog.findViewHolderForAdapterPosition(lastFocusedCatalogPos)?.itemView?.requestFocus()
-                        }
-                    }
+                    else -> Unit
                 }
+                restoreBrowsePosition()
             }
 
             ScreenMode.BROWSE -> {
@@ -2661,25 +2617,15 @@ class VodBrowser : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (screenMode == ScreenMode.PLAYER) {
-            val drawersClosed = binding.playerSourceDrawer.visibility != View.VISIBLE &&
-                binding.playerEpisodeDrawer.visibility != View.VISIBLE
-            val topBarVisible = binding.playerTopBar.visibility == View.VISIBLE
-            val focusInControls = isDescendantOf(currentFocus, binding.playerTopBar) ||
-                (topBarVisible && isDescendantOf(currentFocus, binding.playerOsdBar) && currentFocus !== binding.sbOsdProgress)
-            val canTogglePlayWithOk = drawersClosed && (!topBarVisible || !focusInControls)
-
-            if (event.action == KeyEvent.ACTION_UP) {
+        val okKey = event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+            event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
+        if (event.action == KeyEvent.ACTION_UP && okKey && interaction.releaseOk(event.downTime)) return true
+        if (screenMode == ScreenMode.PLAYER && event.action == KeyEvent.ACTION_UP) {
                 when (event.keyCode) {
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
                     KeyEvent.KEYCODE_MEDIA_PLAY,
                     KeyEvent.KEYCODE_MEDIA_PAUSE,
                     -> return true
-
-                    KeyEvent.KEYCODE_DPAD_CENTER,
-                    KeyEvent.KEYCODE_ENTER,
-                    -> if (canTogglePlayWithOk) return true
-                }
             }
         }
         if (event.action == KeyEvent.ACTION_DOWN) {
@@ -2690,8 +2636,7 @@ class VodBrowser : AppCompatActivity() {
                 return true
             }
             if (screenMode == ScreenMode.PLAYER) {
-                val drawersClosed = binding.playerSourceDrawer.visibility != View.VISIBLE &&
-                    binding.playerEpisodeDrawer.visibility != View.VISIBLE
+                val drawersClosed = !drawers.isOpen
                 val topBarVisible = binding.playerTopBar.visibility == View.VISIBLE
                 val overlaysHidden = !topBarVisible && drawersClosed
                 val focusInControls = isDescendantOf(currentFocus, binding.playerTopBar) ||
@@ -2711,7 +2656,9 @@ class VodBrowser : AppCompatActivity() {
                 }
                 when (event.keyCode) {
                     KeyEvent.KEYCODE_MENU -> {
-                        if (topBarVisible) {
+                    if (event.repeatCount != 0) return true
+                    if (drawers.isOpen) drawers.close(restoreTopBar = false)
+                    if (topBarVisible) {
                             hidePlayerControls(showSmallButton = true)
                         } else {
                             hidePlayerOsd()
@@ -2725,7 +2672,12 @@ class VodBrowser : AppCompatActivity() {
                     KeyEvent.KEYCODE_MEDIA_PLAY,
                     KeyEvent.KEYCODE_MEDIA_PAUSE,
                     -> {
-                        if (event.repeatCount == 0) toggleActivePlayPause()
+                        val command = when (event.keyCode) {
+                            KeyEvent.KEYCODE_MEDIA_PLAY -> PlaybackCommand.PLAY
+                            KeyEvent.KEYCODE_MEDIA_PAUSE -> PlaybackCommand.PAUSE
+                            else -> PlaybackCommand.TOGGLE
+                        }
+                        if (event.repeatCount == 0) togglePlayback(remote = true, command = command)
                         return true
                     }
 
@@ -2739,37 +2691,37 @@ class VodBrowser : AppCompatActivity() {
                         return true
                     }
 
-                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                        if (canTogglePlayWithOk) {
-                            if (event.repeatCount == 0) toggleActivePlayPause()
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                        if (interaction.pressOk(event.downTime, event.repeatCount != 0, canTogglePlayWithOk)) {
+                            if (event.repeatCount == 0) togglePlayback(remote = true)
                             return true
                         }
                     }
 
                     KeyEvent.KEYCODE_MEDIA_REWIND -> {
                         if (drawersClosed) {
-                            stepRemoteScrub(-1)
+                            controls.stepRemoteScrub(-1)
                             return true
                         }
                     }
 
                     KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
                         if (drawersClosed) {
-                            stepRemoteScrub(+1)
+                            controls.stepRemoteScrub(+1)
                             return true
                         }
                     }
 
                     KeyEvent.KEYCODE_DPAD_LEFT -> {
                         if (overlaysHidden) {
-                            stepRemoteScrub(-1)
+                            controls.stepRemoteScrub(-1)
                             return true
                         }
                     }
 
                     KeyEvent.KEYCODE_DPAD_RIGHT -> {
                         if (overlaysHidden) {
-                            stepRemoteScrub(+1)
+                            controls.stepRemoteScrub(+1)
                             return true
                         }
                     }
@@ -2786,7 +2738,7 @@ class VodBrowser : AppCompatActivity() {
                     KeyEvent.KEYCODE_DPAD_DOWN -> {
                         if (overlaysHidden) {
                             hidePlayerOsd()
-                            toggleSourceDrawer()
+                            drawers.toggle(PlayerDrawer.SOURCES)
                             return true
                         }
                     }
@@ -2807,6 +2759,15 @@ class VodBrowser : AppCompatActivity() {
 
     private fun handleBrowseDpadKey(keyCode: Int): Boolean {
         val focused = currentFocus ?: return false
+        if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN &&
+            (focused === binding.btnResume || focused === binding.btnCatalogSort) && catalogAdapter.itemCount > 0
+        ) {
+            val grid = binding.rvCatalog.layoutManager as GridLayoutManager
+            val first = grid.findFirstVisibleItemPosition().coerceAtLeast(0)
+            val column = if (focused === binding.btnCatalogSort) grid.spanCount - 1 else 0
+            focusCatalogPosition((first + column).coerceAtMost(catalogAdapter.itemCount - 1))
+            return true
+        }
         when (keyCode) {
             KeyEvent.KEYCODE_DPAD_RIGHT -> {
                 val fromNav = binding.rvNavRail.findContainingItemView(focused) != null
@@ -2882,8 +2843,8 @@ class VodBrowser : AppCompatActivity() {
                             else -> -1
                         }
                         val triggerLoadPos = if (nextPos >= 0) nextPos else pos
-                        if (triggerLoadPos >= total - cols * 2 && !isLoadingMore && nextPageUrls.isNotEmpty()) {
-                            loadMoreCatalog()
+                        if (triggerLoadPos >= total - cols * 2 && !catalog.isLoadingMore && catalog.hasMore) {
+                            catalog.loadMoreCatalog()
                         }
                         if (nextPos >= 0) {
                             focusCatalogPosition(nextPos)
@@ -3021,7 +2982,7 @@ class VodBrowser : AppCompatActivity() {
         } else {
             val isPortrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
             if (isPortrait) {
-                (widthDp / 112f).toInt().coerceIn(3, 4)
+                (widthDp / 112f).toInt().coerceIn(2, 4)
             } else {
                 (widthDp / 122f).toInt().coerceIn(4, 7)
             }
@@ -3058,7 +3019,10 @@ class VodBrowser : AppCompatActivity() {
     }
 
     override fun onPause() {
+        startupPress.cancel()
         isActivityResumed = false
+        interaction.reset()
+        autoNextJob?.cancel()
         captureAndSaveCurrentProgress()
         nativePlayerController.onPause()
         playerController.onPause()
@@ -3068,6 +3032,7 @@ class VodBrowser : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
+        binding.rvCatalog.setItemViewCacheSize(posterViewLimit)
         nativePlayerController.onResume()
         playerController.onResume()
         SystemUiUtils.hideSystemBars(window)
@@ -3085,24 +3050,29 @@ class VodBrowser : AppCompatActivity() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (!::imageLoader.isInitialized) return
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            binding.rvCatalog.setItemViewCacheSize(0)
+            binding.rvCatalog.recycledViewPool.clear()
+        }
         when {
-            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
-                level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> {
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> {
                 imageLoader.clearMemoryOnly()
                 repository.clearMemoryCache()
             }
 
-            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
-                level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
                 imageLoader.trimMemory()
             }
         }
     }
 
     override fun onDestroy() {
-        catalogJob?.cancel()
-        loadMoreJob?.cancel()
+        if (::imageLoader.isInitialized) imageLoader.onPosterReady = null
+        posterMergeJob?.cancel()
+        catalog.cancel()
         detailJob?.cancel()
+        recovery.invalidate()
         playSourcesJob?.cancel()
         streamExtractJob?.cancel()
         prefetchNextEpJob?.cancel()
@@ -3111,7 +3081,7 @@ class VodBrowser : AppCompatActivity() {
         statusPillHideJob?.cancel()
         osdHideJob?.cancel()
         osdRefreshJob?.cancel()
-        remoteSeekCommitJob?.cancel()
+        controls.cancelRemoteScrub()
         backgroundWarmupJob?.cancel()
         splashDismissJob?.cancel()
         dismissManagedDialog()

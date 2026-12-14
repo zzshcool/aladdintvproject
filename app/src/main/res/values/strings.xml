@@ -1,11 +1,11 @@
 <resources>
     <string name="app_name">阿拉丁隨選</string>
-    <string name="app_slogan">如你所願</string>
-    <string name="app_full_slogan">阿拉丁隨選，如你所願</string>
 
-    <string name="vod_title">追劇</string>
+
+
+
     <string name="vod_app_header">阿拉丁隨選</string>
-    <string name="vod_app_subtitle">8 站聚合隨選</string>
+
     <string name="vod_favorites">我的收藏</string>
     <string name="vod_favorite_add">收藏</string>
     <string name="vod_favorite_saved">已收藏</string>
@@ -29,7 +29,10 @@
     <string name="vod_poster_desc">影片海報</string>
     <string name="vod_play_now">立即觀看</string>
     <string name="vod_continue_watch">續看：%1$s</string>
-    <string name="vod_source_lines_label">來源線路</string>
+
+    <string name="vod_detail_sites">站點</string>
+    <string name="vod_detail_lines">線路</string>
+    <string name="vod_detail_count">共 %1$d 集</string>
     <string name="vod_episodes_label">集數列表</string>
     <string name="vod_episodes_short">選集</string>
     <string name="vod_sort_asc">正序</string>
@@ -41,7 +44,7 @@
     <string name="vod_skip_intro">+90s</string>
     <string name="vod_aspect_fit">原比例</string>
     <string name="vod_aspect_fill">滿版</string>
-    <string name="vod_mode_native">硬解</string>
+
     <string name="vod_switch_source">切換來源</string>
     <string name="vod_source_drawer_title">切換播放來源</string>
     <string name="vod_source_drawer_hint">若目前來源卡頓或無法播放，可直接切換其他片源或改搜其他網站。</string>
@@ -82,7 +85,7 @@
     <string name="vod_clear_history">清除紀錄</string>
     <string name="vod_clear_history_confirm">確定要清除所有觀看紀錄？</string>
     <string name="vod_history_cleared">已清除觀看紀錄</string>
-    <string name="vod_alt_sites_label">同劇可切換站點</string>
+
     <string name="vod_speed_label">1.0x</string>
     <string name="vod_auto_next_toast">本集已播畢，即將自動播放下一集…</string>
     <string name="vod_press_back_again_exit">再按一次返回鍵離開阿拉丁隨選</string>
@@ -158,4 +161,16 @@
     <string name="vod_splash_subtitle">戲劇 · 綜藝 · 動畫 · 跨站隨選</string>
     <string name="vod_splash_loading">正在準備片單…</string>
     <string name="vod_clear_records_confirm">確定要清除所有觀看紀錄與搜尋紀錄？</string>
+    <string name="tv_count">%1$d 部</string>
+    <string name="tv_sort">%1$s ▾</string>
+    <string name="tv_resume">▶ 續播  %1$s · %2$s  %3$s</string>
+    <string name="tv_search">搜尋「%1$s」</string>
+    <string name="tv_loading">%1$s（載入中…）</string>
+    <string name="tv_refresh">%1$s（背景更新中…）</string>
+    <string name="tv_year">%1$s · %2$d 站支援年份</string>
+    <string name="tv_keys">左右鍵調整進度 · OK 暫停／播放</string>
+    <string name="tv_time">%1$s / %2$s</string>
+    <string name="tv_jump">跳轉至 %1$s</string>
+    <string name="tv_pair">%1$s · %2$s</string>
+    <string name="tv_source">%1$s%2$s · %3$s%4$s</string>
 </resources>

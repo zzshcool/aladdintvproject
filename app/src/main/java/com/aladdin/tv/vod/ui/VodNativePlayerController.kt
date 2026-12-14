@@ -1,5 +1,9 @@
 package com.aladdin.tv.vod.ui
 
+import com.aladdin.tv.vod.model.PlaybackCommand
+
+import com.aladdin.tv.vod.model.BufferGuard
+import android.os.SystemClock
 import android.content.Context
 import android.graphics.Color
 import android.os.Handler
@@ -42,10 +46,13 @@ class VodNativePlayerController(
     private val onPlaybackResumed: (Int) -> Unit,
     private val onPlaybackError: (reason: String) -> Unit,
     private val onSurfaceTapped: () -> Unit,
+    private val isScrubbing: () -> Boolean = { false },
+    private val onRetry: () -> Unit = {},
     private val onBufferingChanged: (Boolean) -> Unit = {},
 ) {
     companion object {
         private const val TAG = "AladdinNativePlayer"
+        const val STALL_TIMEOUT = "持續緩衝，重試逾時"
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -59,6 +66,7 @@ class VodNativePlayerController(
     private var player: ExoPlayer? = null
     private var playerView: PlayerView? = null
     private var playbackToken: Int = 0
+    private var guard = BufferGuard()
     private var pendingResumeSec: Int = 0
     private var playbackConfirmed: Boolean = false
     private var endedNotified: Boolean = false
@@ -81,6 +89,7 @@ class VodNativePlayerController(
 
         playbackToken++
         val token = playbackToken
+        guard = BufferGuard()
         pendingResumeSec = resumePositionSec.coerceAtLeast(0)
         playbackConfirmed = false
         endedNotified = false
@@ -136,6 +145,7 @@ class VodNativePlayerController(
         exo.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (token != playbackToken) return
+                if (playbackState != Player.STATE_BUFFERING) guard.interrupt()
                 when (playbackState) {
                     Player.STATE_BUFFERING -> {
                         if (playbackConfirmed) {
@@ -151,7 +161,7 @@ class VodNativePlayerController(
                             val resume = pendingResumeSec
                             pendingResumeSec = 0
                             val durSec = (exo.duration / 1000L).toInt().coerceAtLeast(0)
-                            if (resume >= 15 && (durSec == 0 || resume < durSec - 15)) {
+                            if (resume > 0 && (durSec == 0 || resume < durSec)) {
                                 exo.seekTo(resume * 1000L)
                                 onPlaybackResumed(resume)
                             }
@@ -179,7 +189,16 @@ class VodNativePlayerController(
 
             override fun onPlayerError(error: PlaybackException) {
                 if (token != playbackToken) return
-                Log.w(TAG, "ExoPlayer error code=${error.errorCodeName} msg=${error.message}")
+                Log.w(TAG, "ExoPlayer error code=${error.errorCodeName}")
+                val transient = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+                if (transient && playbackConfirmed && isActive && exo.playWhenReady &&
+                    guard.requestRetry() == BufferGuard.Action.RETRY) {
+                    onPlaybackProgress(getSnapshot())
+                    onRetry()
+                    if (token == playbackToken && player === exo) exo.prepare()
+                    return
+                }
                 onBufferingChanged(false)
                 stopTimers()
                 val msg = error.errorCodeName.ifBlank { "原生解碼異常" }
@@ -192,16 +211,12 @@ class VodNativePlayerController(
         exo.playWhenReady = true
         exo.prepare()
         startStartupTimeout(token)
-        Log.d(TAG, "Native play stream=${stream.streamUrl} ref=${stream.referer}")
+        Log.d(TAG, "Native playback requested")
     }
 
-    fun togglePlayPause(onSnapshot: ((VodPlaybackSnapshot) -> Unit)? = null) {
+    fun applyPlaybackCommand(command: PlaybackCommand, onSnapshot: ((VodPlaybackSnapshot) -> Unit)? = null) {
         val exo = player ?: return
-        if (exo.isPlaying) {
-            exo.pause()
-        } else {
-            exo.play()
-        }
+        if (command.targetPlaying(exo.playWhenReady)) exo.play() else exo.pause()
         onSnapshot?.invoke(getSnapshot())
     }
 
@@ -215,6 +230,7 @@ class VodNativePlayerController(
         } else {
             rawTarget.coerceAtLeast(0L)
         }
+        guard.interrupt()
         exo.seekTo(nextMs)
         onSnapshot?.invoke(
             VodPlaybackSnapshot(
@@ -234,6 +250,7 @@ class VodNativePlayerController(
         } else {
             rawTarget
         }
+        guard.interrupt()
         exo.seekTo(nextMs)
         onSnapshot?.invoke(
             VodPlaybackSnapshot(
@@ -272,18 +289,19 @@ class VodNativePlayerController(
 
     fun onPause() {
         stopTimers()
+        guard.interrupt()
         val exo = player
         wasPlayingBeforePause = isActive && exo != null && exo.playWhenReady && !endedNotified
         exo?.pause()
     }
 
     fun onResume() {
-        if (isActive && playbackConfirmed && !endedNotified) {
+        if (isActive && !endedNotified) {
             if (wasPlayingBeforePause) {
                 wasPlayingBeforePause = false
                 player?.play()
             }
-            startProgressTicker(playbackToken)
+            if (playbackConfirmed) startProgressTicker(playbackToken) else startStartupTimeout(playbackToken)
         }
     }
 
@@ -355,17 +373,41 @@ class VodNativePlayerController(
     private fun startProgressTicker(token: Int) {
         stopProgressTicker()
         val r = object : Runnable {
+            private var savedAt = SystemClock.elapsedRealtime()
+
             override fun run() {
                 if (token != playbackToken || !isActive || endedNotified) return
-                val snap = getSnapshot()
-                if (snap.currentSec >= 5) {
-                    onPlaybackProgress(snap)
+                val exo = player ?: return
+                val now = SystemClock.elapsedRealtime()
+                val buffering = exo.playbackState == Player.STATE_BUFFERING
+                val active = !isScrubbing() && exo.playWhenReady && (buffering || exo.isPlaying) &&
+                    exo.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+                when (guard.observe(now, exo.currentPosition, active, buffering)) {
+                    BufferGuard.Action.RETRY -> {
+                        val position = exo.currentPosition.coerceAtLeast(0L)
+                        onPlaybackProgress(getSnapshot())
+                        onRetry()
+                        exo.stop()
+                        exo.seekTo(position)
+                        exo.prepare()
+                    }
+                    BufferGuard.Action.FALLBACK -> {
+                        onPlaybackProgress(getSnapshot())
+                        onPlaybackError(STALL_TIMEOUT)
+                        return
+                    }
+                    BufferGuard.Action.WAIT -> Unit
                 }
-                mainHandler.postDelayed(this, 12_000L)
+                if (now - savedAt >= 12_000L) {
+                    savedAt = now
+                    val snap = getSnapshot()
+                    if (snap.currentSec >= 5) onPlaybackProgress(snap)
+                }
+                if (token == playbackToken && isActive) mainHandler.postDelayed(this, 1_000L)
             }
         }
         progressRunnable = r
-        mainHandler.postDelayed(r, 12_000L)
+        mainHandler.postDelayed(r, 1_000L)
     }
 
     private fun stopProgressTicker() {

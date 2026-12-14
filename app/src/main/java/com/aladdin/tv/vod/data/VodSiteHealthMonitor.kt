@@ -256,7 +256,7 @@ class VodSiteHealthMonitor(context: Context) {
         )
     }
 
-    private fun isCloudflareChallenge(html: String): Boolean {
+    internal fun isCloudflareChallenge(html: String): Boolean {
         val lower = html.take(6000).lowercase()
         return lower.contains("just a moment...") ||
             lower.contains("cf-browser-verification") ||

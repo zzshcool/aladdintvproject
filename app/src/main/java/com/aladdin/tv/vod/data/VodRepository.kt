@@ -1,5 +1,7 @@
 package com.aladdin.tv.vod.data
 
+import com.aladdin.tv.vod.model.VodSort
+import com.aladdin.tv.vod.model.VodRules
 import android.content.Context
 import com.aladdin.tv.vod.model.VodCatalogPage
 import com.aladdin.tv.vod.model.VodCategory
@@ -39,6 +41,7 @@ class VodRepository(
     private val httpClient: VodHttpClient,
 ) {
     companion object {
+        private const val MERGE_TAG = "VodMerge"
         private const val PREFS_NAME = "aladdin_vod_prefs"
         private const val THEME_MODE_KEY = "theme_mode_v1"
         private const val MAX_MEMORY_CATALOG_ENTRIES = 40
@@ -74,6 +77,20 @@ class VodRepository(
     private val searchHistoryKey = "search_history_v1"
     private val uiModeKey = "ui_mode_v1"
     private val themeModeKey = THEME_MODE_KEY
+    var sortMode: VodSort
+        get() = VodSort.entries.find { it.name == prefs.getString("catalog_sort", null) } ?: VodSort.UPDATED
+        set(value) { prefs.edit().putString("catalog_sort", value.name).apply() }
+
+    fun enabledSites(): List<VodSite> {
+        val excluded = prefs.getStringSet("excluded_sites", emptySet()).orEmpty()
+        return VodSite.entries.filterNot { it.id in excluded }
+    }
+
+    fun setEnabledSites(sites: List<VodSite>) {
+        require(sites.isNotEmpty())
+        prefs.edit().putStringSet("excluded_sites", (VodSite.entries - sites.toSet()).map { it.id }.toSet()).apply()
+        catalogMemoryCache.clear()
+    }
     private val maxHistoryCount = 50
     private val maxFavoritesCount = 100
     private val maxSearchHistoryCount = 10
@@ -102,7 +119,7 @@ class VodRepository(
             )
         }
 
-        val targetSites = if (siteFilter != null) listOf(siteFilter) else VodSite.entries.toList()
+        val targetSites = if (siteFilter != null) listOf(siteFilter) else enabledSites()
         val siteJobs = targetSites.flatMap { site ->
             VodSiteParser.categoryUrls(site, category, yearFilter).map { url -> site to url }
         }
@@ -131,7 +148,7 @@ class VodRepository(
         }
 
         if (results.isEmpty()) return@withContext null
-        val page = buildCatalogPage(results, orderMap, deduplicateTitles = siteFilter == null)
+        val page = catalogMerger.buildCatalogPage(results, orderMap, deduplicateTitles = siteFilter == null)
         if (page.items.isEmpty()) return@withContext null
 
         if (!anyMissingOrStale) {
@@ -145,7 +162,7 @@ class VodRepository(
         siteFilter: VodSite?,
         yearFilter: String? = null,
         forceRefresh: Boolean = false,
-        onPartialResult: ((VodCatalogPage) -> Unit)? = null,
+        onPartialResult: (suspend (VodCatalogPage) -> Unit)? = null,
     ): VodCatalogPage = withContext(Dispatchers.IO) {
         if (forceRefresh && siteFilter == null) {
             healthMonitor.clearCooldowns()
@@ -153,7 +170,7 @@ class VodRepository(
         val targetSites = if (siteFilter != null) {
             listOf(siteFilter)
         } else {
-            VodSite.entries.toList()
+            enabledSites()
         }
 
         val allJobs = targetSites.flatMap { site ->
@@ -206,7 +223,7 @@ class VodRepository(
             while (shouldPause() || !healthMonitor.isDeviceOnline()) {
                 delay(500)
             }
-            val siteJobs = VodSite.entries.flatMap { site ->
+            val siteJobs = enabledSites().flatMap { site ->
                 if (healthMonitor.isInCooldown(site)) {
                     emptyList()
                 } else {
@@ -233,6 +250,7 @@ class VodRepository(
                                     )
                                     if (!fetched.fromCache) {
                                         val parsed = VodSiteParser.parseCatalog(site, fetched.html, url)
+                                        observeFavorites(parsed.items)
                                         if (parsed.items.isNotEmpty()) {
                                             httpClient.saveCachedHtml(url, fetched.html)
                                         }
@@ -366,22 +384,25 @@ class VodRepository(
         parsedRaw: SitePageResult,
         yearFilter: String?,
     ): SitePageResult {
-        return if (!yearFilter.isNullOrBlank() && (site == VodSite.DRAMASQ_IO || site == VodSite.DRAMAQ_XYZ)) {
+        if (yearFilter.isNullOrBlank()) return parsedRaw
+        return if (site == VodSite.DRAMASQ_IO || site == VodSite.DRAMAQ_XYZ) {
             parsedRaw.copy(items = parsedRaw.items.filter { it.year == yearFilter })
         } else {
-            parsedRaw
+            parsedRaw.copy(items = parsedRaw.items.filter { it.year.isBlank() || it.year == yearFilter }
+                .map { if (it.year.isBlank()) it.copy(year = yearFilter) else it })
         }
     }
 
     suspend fun loadMore(
-        nextPageUrls: Map<VodSite, String>,
+        nextPageUrls: List<Pair<VodSite, String>>,
         isSearch: Boolean = false,
         deduplicateTitles: Boolean = false,
         yearFilter: String? = null,
     ): VodCatalogPage = withContext(Dispatchers.IO) {
         if (nextPageUrls.isEmpty()) return@withContext VodCatalogPage(items = emptyList())
         fetchMultipleSites(
-            siteUrls = nextPageUrls.entries.map { it.key to it.value },
+            siteUrls = nextPageUrls,
+            retainFailedCursors = true,
             isSearch = isSearch,
             forceRefresh = false,
             deduplicateTitles = deduplicateTitles,
@@ -393,12 +414,12 @@ class VodRepository(
     suspend fun search(
         keyword: String,
         siteFilter: VodSite?,
-        onPartialResult: ((VodCatalogPage) -> Unit)? = null,
+        onPartialResult: (suspend (VodCatalogPage) -> Unit)? = null,
     ): VodCatalogPage = withContext(Dispatchers.IO) {
         val trimmed = keyword.trim()
         if (trimmed.isEmpty()) return@withContext VodCatalogPage(items = emptyList())
 
-        val targetSites = if (siteFilter != null) listOf(siteFilter) else VodSite.entries.toList()
+        val targetSites = if (siteFilter != null) listOf(siteFilter) else enabledSites()
         val siteJobs = targetSites.mapNotNull { site ->
             val url = VodSiteParser.searchUrl(site, trimmed) ?: return@mapNotNull null
             site to url
@@ -455,9 +476,7 @@ class VodRepository(
             )
         }
 
-        val selectedLine = detail.sourceLines.getOrNull(selectedLineIndex)
-        val epIndexInSelected = selectedLine?.episodes?.indexOfFirst { it.playUrl == selectedEpisode.playUrl } ?: -1
-        val normalizedTarget = normalizeEpisodeKey(selectedEpisode.title)
+        val normalizedTarget = VodRules.episodeKey(selectedEpisode.title)
         val usesCookieSid = detail.site == VodSite.DRAMASQ_TR ||
             detail.site == VodSite.DRAMASQ_NET ||
             detail.site == VodSite.CHINAQ_NET
@@ -467,9 +486,8 @@ class VodRepository(
             val matched = if (idx == selectedLineIndex) {
                 selectedEpisode
             } else {
-                line.episodes.firstOrNull { normalizeEpisodeKey(it.title) == normalizedTarget }
-                    ?: line.episodes.firstOrNull { it.orderNumber == selectedEpisode.orderNumber && selectedEpisode.orderNumber > 0 }
-                    ?: line.episodes.getOrNull(epIndexInSelected)
+                line.episodes.singleOrNull { it.title == selectedEpisode.title }
+                    ?: line.episodes.singleOrNull { VodRules.episodeKey(it.title) == normalizedTarget }
             }
             if (matched != null) {
                 result.add(
@@ -486,7 +504,7 @@ class VodRepository(
             listOf(
                 VodPlaySource(
                     id = "fallback",
-                    label = selectedLine?.name ?: "預設來源",
+                    label = detail.sourceLines.getOrNull(selectedLineIndex)?.name ?: "預設來源",
                     playUrl = selectedEpisode.playUrl,
                     cookieSid = if (usesCookieSid) selectedEpisode.sid else "",
                 )
@@ -574,6 +592,34 @@ class VodRepository(
         loaded
     }
 
+    private fun observeFavorites(items: List<VodItem>) {
+        if (items.isEmpty()) return
+        val favorites = getFavorites().associateBy { it.detailUrl }
+        if (favorites.isEmpty()) return
+        synchronized(userDataLock) {
+            for (item in items) {
+                val saved = favorites[item.detailUrl] ?: continue
+                val next = VodRules.progress(item.remark) ?: continue
+                val key = "latest_" + item.detailUrl
+                val old = prefs.getInt(key, VodRules.progress(saved.remark) ?: 0)
+                if (next > old) {
+                    val changes = prefs.edit().putInt(key, next).putString("remark_" + item.detailUrl, item.remark)
+                    if (old > 0) changes.putBoolean("new_" + item.detailUrl, true)
+                    changes.apply()
+                }
+            }
+        }
+    }
+
+    fun favoriteLabel(url: String, fallback: String): String {
+        val label = prefs.getString("remark_" + url, fallback).orEmpty()
+        return if (prefs.getBoolean("new_" + url, false)) "新集數 · $label" else label
+    }
+
+    fun markFavoriteRead(url: String) {
+        if (prefs.contains("new_" + url)) prefs.edit().remove("new_" + url).apply()
+    }
+
     fun isFavorite(detailUrl: String): Boolean =
         getFavorites().any { it.detailUrl == detailUrl }
 
@@ -583,6 +629,8 @@ class VodRepository(
         val nowFavorite: Boolean
         if (existingIdx >= 0) {
             current.removeAt(existingIdx)
+            prefs.edit().remove("new_" + detail.detailUrl).remove("remark_" + detail.detailUrl)
+                .remove("latest_" + detail.detailUrl).apply()
             nowFavorite = false
         } else {
             current.add(
@@ -666,11 +714,10 @@ class VodRepository(
         val prevSameEp = existingList.firstOrNull {
             it.detailUrl == entry.detailUrl && it.playUrl == entry.playUrl
         }
-        val merged = if (entry.positionSec == 0 && prevSameEp != null && prevSameEp.positionSec > 0) {
-            entry.copy(positionSec = prevSameEp.positionSec, durationSec = prevSameEp.durationSec)
-        } else {
-            entry
-        }
+        val merged = if (prevSameEp == null) entry else entry.copy(
+            positionSec = entry.positionSec.takeIf { it > 0 } ?: prevSameEp.positionSec,
+            durationSec = entry.durationSec.takeIf { it > 0 } ?: prevSameEp.durationSec,
+        )
         val current = existingList
             .filterNot { it.detailUrl == entry.detailUrl }
             .toMutableList()
@@ -678,15 +725,15 @@ class VodRepository(
         saveWatchHistoryListLocked(current.take(maxHistoryCount))
     }
 
-    fun updateWatchProgress(detailUrl: String, playUrl: String, positionSec: Int, durationSec: Int) {
-        if (detailUrl.isBlank() || playUrl.isBlank() || positionSec < 5) return
+    fun updateWatchProgress(detailUrl: String, playUrl: String, positionSec: Int, durationSec: Int, ended: Boolean = false) {
+        if (detailUrl.isBlank() || playUrl.isBlank() || (!ended && positionSec < 5)) return
         synchronized(userDataLock) {
             val list = getWatchHistory().toMutableList()
             val idx = list.indexOfFirst { it.detailUrl == detailUrl && it.playUrl == playUrl }
             if (idx < 0) return
             // 接近片尾（剩餘 <= 15 秒）視為本集已播畢，歸零避免下次重複續播片尾
-            val effectivePos = if (durationSec > 60 && positionSec >= durationSec - 15) 0 else positionSec
             val old = list[idx]
+            val effectivePos = VodRules.historyPosition(positionSec, durationSec.takeIf { it > 0 } ?: old.durationSec, ended)
             if (old.positionSec == effectivePos && old.durationSec == durationSec) return
             list[idx] = old.copy(
                 positionSec = effectivePos,
@@ -910,11 +957,12 @@ class VodRepository(
 
     private suspend fun fetchMultipleSites(
         siteUrls: List<Pair<VodSite, String>>,
+        retainFailedCursors: Boolean = false,
         isSearch: Boolean,
         forceRefresh: Boolean,
         deduplicateTitles: Boolean,
         clientSideYearFilter: String?,
-        onPartialResult: ((VodCatalogPage) -> Unit)?,
+        onPartialResult: (suspend (VodCatalogPage) -> Unit)?,
     ): VodCatalogPage = coroutineScope {
         val channel = Channel<Triple<VodSite, SitePageResult, IOException?>>(siteUrls.size)
         val orderMap = buildSiteOrderMap(siteUrls)
@@ -935,6 +983,7 @@ class VodRepository(
                         VodSiteParser.parseCatalog(site, fetched.html, url)
                     }
                     if (!fetched.fromCache) {
+                        observeFavorites(parsedRaw.items)
                         healthMonitor.recordCatalogResult(
                             site = site,
                             url = url,
@@ -961,13 +1010,17 @@ class VodRepository(
                     } else {
                         parsedRaw
                     }
-                    Triple(site, parsed, null as IOException?)
+                    val suspect = parsedRaw.items.isEmpty() && ((!isSearch && clientSideYearFilter.isNullOrBlank()) ||
+                        healthMonitor.isCloudflareChallenge(fetched.html))
+                    Triple(site, parsed, if (suspect) IOException("分類頁未解析到影片") else null)
                 } catch (error: IOException) {
                     val latencyMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs).coerceAtLeast(1L)
                     healthMonitor.recordFetchFailure(site, url, error, latencyMs)
                     Triple(site, SitePageResult(emptyList(), null), error)
                 }
-                channel.send(res)
+                // Keep the exact failed request, including separate cursors for the same site.
+                channel.send(if (retainFailedCursors && res.third != null)
+                    Triple(site, SitePageResult(emptyList(), url), res.third) else res)
             }
         }
 
@@ -982,7 +1035,7 @@ class VodRepository(
                 val hasItems = completedResults.any { it.third == null && it.second.items.isNotEmpty() }
                 if (hasItems && (lastEmitMs == 0L || now - lastEmitMs >= 300L)) {
                     lastEmitMs = now
-                    val snapshot = buildCatalogPage(completedResults, orderMap, deduplicateTitles)
+                    val snapshot = catalogMerger.buildCatalogPage(completedResults, orderMap, deduplicateTitles)
                     if (snapshot.items.isNotEmpty()) {
                         withContext(Dispatchers.Main) {
                             onPartialResult(snapshot)
@@ -993,121 +1046,20 @@ class VodRepository(
         }
         channel.close()
 
-        buildCatalogPage(completedResults, orderMap, deduplicateTitles)
+        catalogMerger.buildCatalogPage(completedResults, orderMap, deduplicateTitles)
     }
 
     private fun buildSiteOrderMap(siteUrls: List<Pair<VodSite, String>>): Map<VodSite, Int> {
-        val map = LinkedHashMap<VodSite, Int>()
-        siteUrls.forEachIndexed { idx, (site, _) ->
-            if (!map.containsKey(site)) {
-                map[site] = idx
+        val sites = siteUrls.map { it.first }.distinct()
+        val records = sites.associateWith { healthMonitor.getRecord(it) }
+        return sites.sortedWith(compareBy<VodSite> {
+            when (records.getValue(it).status) {
+                VodSiteHealthStatus.HEALTHY -> 0
+                VodSiteHealthStatus.UNKNOWN -> 1
+                else -> 2
             }
-        }
-        return map
-    }
-
-    private fun buildCatalogPage(
-        results: List<Triple<VodSite, SitePageResult, IOException?>>,
-        orderMap: Map<VodSite, Int>,
-        deduplicateTitles: Boolean,
-    ): VodCatalogPage {
-        val ordered = results.sortedBy { orderMap[it.first] ?: Int.MAX_VALUE }
-        val groupedBySite = LinkedHashMap<VodSite, MutableList<Triple<VodSite, SitePageResult, IOException?>>>()
-        for (entry in ordered) {
-            groupedBySite.getOrPut(entry.first) { mutableListOf() }.add(entry)
-        }
-
-        val failedSites = mutableListOf<VodSite>()
-        val nextPages = LinkedHashMap<VodSite, String>()
-        val buckets = mutableListOf<List<VodItem>>()
-
-        for ((site, siteEntries) in groupedBySite) {
-            val succeeded = siteEntries.filter { it.third == null }
-            if (succeeded.isEmpty()) {
-                failedSites.add(site)
-                continue
-            }
-            val mergedItems = LinkedHashMap<String, VodItem>()
-            for ((_, parsed, _) in succeeded) {
-                for (item in parsed.items) {
-                    if (!mergedItems.containsKey(item.detailUrl)) {
-                        mergedItems[item.detailUrl] = item
-                    }
-                }
-                if (!nextPages.containsKey(site) && !parsed.nextPageUrl.isNullOrBlank()) {
-                    nextPages[site] = parsed.nextPageUrl
-                }
-            }
-            if (mergedItems.isNotEmpty()) {
-                buckets.add(mergedItems.values.toList())
-            }
-        }
-
-        val interleaved = interleaveLists(buckets)
-        val finalItems = if (deduplicateTitles && buckets.size > 1) {
-            deduplicateAcrossSites(interleaved)
-        } else {
-            interleaved
-        }
-        return VodCatalogPage(
-            items = finalItems,
-            nextPageUrls = nextPages,
-            failedSites = failedSites,
-        )
-    }
-
-    /**
-     * 將不同站點的同名作品歸併為單張主卡，其餘站點收錄至 alternateSources，
-     * 進入詳情頁即可一鍵切換站點，免去重複刷屏與重複搜尋。
-     * 若兩筆作品皆有明確年份且相差 >= 2 年，視為同名翻拍／不同版本而不合併。
-     */
-    private fun deduplicateAcrossSites(items: List<VodItem>): List<VodItem> {
-        val grouped = LinkedHashMap<String, MutableList<MutableList<VodItem>>>()
-        for (item in items) {
-            val key = normalizeTitleKey(item.title)
-            if (key.isEmpty()) {
-                grouped[item.detailUrl] = mutableListOf(mutableListOf(item))
-            } else {
-                val buckets = grouped.getOrPut(key) { mutableListOf() }
-                val targetGroup = buckets.firstOrNull { isYearCompatible(it, item) }
-                if (targetGroup != null) {
-                    if (targetGroup.none { it.site == item.site }) {
-                        targetGroup.add(item)
-                    }
-                } else {
-                    buckets.add(mutableListOf(item))
-                }
-            }
-        }
-
-        return grouped.values.flatten().map { group ->
-            if (group.size == 1) {
-                group[0]
-            } else {
-                val primary = group.maxByOrNull { itemScore(it) } ?: group[0]
-                val alts = group.filter { it.detailUrl != primary.detailUrl }
-                val bestRemark = primary.remark.ifBlank {
-                    alts.firstOrNull { it.remark.isNotBlank() }?.remark.orEmpty()
-                }
-                val bestPoster = primary.posterUrl.ifBlank {
-                    alts.firstOrNull { it.posterUrl.isNotBlank() }?.posterUrl.orEmpty()
-                }
-                primary.copy(
-                    posterUrl = bestPoster,
-                    remark = bestRemark,
-                    alternateSources = alts,
-                )
-            }
-        }
-    }
-
-    private fun isYearCompatible(group: List<VodItem>, candidate: VodItem): Boolean {
-        val candYear = candidate.year.toIntOrNull()?.takeIf { it in 1950..2100 } ?: return true
-        for (existing in group) {
-            val existYear = existing.year.toIntOrNull()?.takeIf { it in 1950..2100 } ?: continue
-            if (kotlin.math.abs(existYear - candYear) >= 2) return false
-        }
-        return true
+        }.thenBy { records.getValue(it).latencyMs.takeIf { ms -> ms > 0 } ?: Long.MAX_VALUE })
+            .withIndex().associate { it.value to it.index }
     }
 
     private fun itemScore(item: VodItem): Int {
@@ -1145,43 +1097,9 @@ class VodRepository(
         return score
     }
 
-    private val parenRegex = Regex("""[（(]([^）)]*)[）)]""")
-    private val seasonMarkerRegex = Regex(
-        """(?i)(?:第[0-9一二三四五六七八九十百]+季|season\s*\d+|s\d{1,2}|第[0-9一二三四五六七八九十]+部)"""
-    )
-    private val bracketTagRegex = Regex("""【.*?】""")
-    private val titlePunctRegex = Regex("""[\s\-_:：·•.,，。!！?？'"「」『』《》/／\\]""")
-
-    private fun normalizeTitleKey(raw: String): String {
-        val withSeasonPreserved = parenRegex.replace(raw.lowercase()) { match ->
-            val inner = match.groupValues[1]
-            seasonMarkerRegex.find(inner)?.value.orEmpty()
+    internal val catalogMerger = VodCatalogMerger(::itemScore).apply {
+        if (android.util.Log.isLoggable(MERGE_TAG, android.util.Log.DEBUG)) {
+            onSplit = { android.util.Log.d(MERGE_TAG, it) }
         }
-        return withSeasonPreserved
-            .replace(bracketTagRegex, "")
-            .replace("線上看", "")
-            .replace("线上看", "")
-            .replace(titlePunctRegex, "")
-            .trim()
-    }
-
-    private fun interleaveLists(lists: List<List<VodItem>>): List<VodItem> {
-        if (lists.size <= 1) return lists.firstOrNull().orEmpty()
-        val output = mutableListOf<VodItem>()
-        val maxLen = lists.maxOfOrNull { it.size } ?: 0
-        for (i in 0 until maxLen) {
-            for (list in lists) {
-                if (i < list.size) {
-                    output.add(list[i])
-                }
-            }
-        }
-        return output
-    }
-
-    private fun normalizeEpisodeKey(rawTitle: String): String {
-        val digits = Regex("""[0-9]+""").find(rawTitle)?.value?.toLongOrNull()
-        if (digits != null) return "ep_$digits"
-        return rawTitle.lowercase().replace(Regex("""\s+"""), "")
     }
 }
