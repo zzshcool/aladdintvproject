@@ -325,6 +325,11 @@ class VodEpisodeAdapter(
     private var episodes: List<VodEpisode> = emptyList()
     private var activePlayUrl: String? = null
 
+    fun focusedEpisode(grid: RecyclerView): VodEpisode? {
+        val child = grid.focusedChild ?: return null
+        return (grid.getChildViewHolder(child) as? EpisodeViewHolder)?.boundEpisode
+    }
+
     fun submit(list: List<VodEpisode>, activeUrl: String? = null) {
         val before = episodes
         val previous = activePlayUrl
@@ -348,6 +353,7 @@ class VodEpisodeAdapter(
 
     override fun onBindViewHolder(holder: EpisodeViewHolder, position: Int) {
         val ep = episodes[position]
+        holder.boundEpisode = ep
         val isActive = ep.playUrl == activePlayUrl
         holder.tv.text = ep.title
         holder.tv.isSelected = isActive
@@ -371,7 +377,9 @@ class VodEpisodeAdapter(
 
     override fun getItemCount(): Int = episodes.size
 
-    class EpisodeViewHolder(val tv: TextView) : RecyclerView.ViewHolder(tv)
+    class EpisodeViewHolder(val tv: TextView) : RecyclerView.ViewHolder(tv) {
+        var boundEpisode: VodEpisode? = null
+    }
 }
 
 class VodPlaySourceAdapter(
