@@ -169,9 +169,12 @@ class VodNativePlayerController(
                             val resume = pendingResumeSec
                             pendingResumeSec = 0
                             val durSec = (exo.duration / 1000L).toInt().coerceAtLeast(0)
-                            if (resume > 0 && (durSec == 0 || resume < durSec)) {
+                            val nearEnd = durSec > 60 && resume >= durSec - 15
+                            if (resume > 0 && !nearEnd && (durSec == 0 || resume < durSec)) {
                                 exo.seekTo(resume * 1000L)
-                                onPlaybackResumed(resume)
+                                if (resume >= 10) {
+                                    onPlaybackResumed(resume)
+                                }
                             }
                             startProgressTicker(token)
                         }

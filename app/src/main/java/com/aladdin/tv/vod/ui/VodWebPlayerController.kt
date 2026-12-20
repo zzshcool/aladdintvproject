@@ -101,6 +101,7 @@ class VodWebPlayerController(
     @Volatile
     private var currentLoadedUrl: String? = null
     private var unwrappedIframeHost: String? = null
+    private var unwrappedIframeScheme: String? = null
     private var isUnwrappedIframe: Boolean = false
     private var unwrapAttemptedForToken: Boolean = false
     private var unwrapFailedForSource: Boolean = false
@@ -232,6 +233,7 @@ class VodWebPlayerController(
         originalPageUrl = cleanLoadUrl
         currentLoadedUrl = cleanLoadUrl
         unwrappedIframeHost = null
+        unwrappedIframeScheme = null
         isUnwrappedIframe = false
         unwrapAttemptedForToken = false
         unwrapFailedForSource = false
@@ -265,6 +267,7 @@ class VodWebPlayerController(
         hooksAppliedToken = -1
         currentLoadedUrl = url
         unwrappedIframeHost = null
+        unwrappedIframeScheme = null
         isUnwrappedIframe = false
         unwrapAttemptedForToken = false
         unwrapFailedForSource = false
@@ -841,6 +844,7 @@ class VodWebPlayerController(
         originalPageUrl = null
         currentLoadedUrl = null
         unwrappedIframeHost = null
+        unwrappedIframeScheme = null
         isUnwrappedIframe = false
         unwrapAttemptedForToken = false
         unwrapFailedForSource = false
@@ -1283,6 +1287,7 @@ class VodWebPlayerController(
             (() => {
                 const targetUrl = $urlLiteral;
                 window.__aladdinFatalErr = '';
+                window.__aladdinManualPlayback = false;
                 window.play_m3u8 = function () {};
                 try {
                     if (window.s_dp && typeof window.s_dp.destroy === 'function') {
@@ -1692,6 +1697,7 @@ class VodWebPlayerController(
         unwrapAttemptedForToken = true
         isUnwrappedIframe = true
         unwrappedIframeHost = host
+        unwrappedIframeScheme = parsed.scheme.lowercase()
 
         stopWatchdog()
         stopEndMonitor()
@@ -1718,6 +1724,7 @@ class VodWebPlayerController(
         Log.w(TAG, "Rolling back from unwrapped iframe to original page: $origUrl")
         isUnwrappedIframe = false
         unwrappedIframeHost = null
+        unwrappedIframeScheme = null
         unwrapFailedForSource = true
         unwrapAttemptedForToken = true
 
@@ -1778,6 +1785,13 @@ class VodWebPlayerController(
         val host = parsed.host.removePrefix("www.").lowercase()
         val allowedUnwrap = unwrappedIframeHost
         if (isUnwrappedIframe && !allowedUnwrap.isNullOrBlank() && host == allowedUnwrap) {
+            val lowerUrl = url.lowercase()
+            if (blockedAdHostKeywords.any { host.contains(it) } || blockedUnwrapKeywords.any { lowerUrl.contains(it) }) {
+                return true
+            }
+            if (unwrappedIframeScheme == "https" && !parsed.isHttps) {
+                return true
+            }
             return false
         }
         return when (site) {

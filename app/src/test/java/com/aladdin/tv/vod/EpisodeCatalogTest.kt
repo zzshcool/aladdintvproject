@@ -142,6 +142,28 @@ class EpisodeCatalogTest {
         assertEquals("/1/8", VodRules.adjacentEpisode(merged.episodes, displayed, 1)?.playUrl)
     }
 
+    @Test fun fallbackHandlesQualityVariantsAndSingleFeatureMovies() {
+        val multiQuality = show.copy(
+            detailUrl = "/multi",
+            sourceLines = listOf(named("q", "第7集 720P", "第7集 1080P")),
+        )
+        val seriesCatalog = EpisodeCatalog(show, 0, listOf(multiQuality))
+        val bestQuality = seriesCatalog.fallback("第7集", setOf("/show"))!!
+        assertEquals("第7集 1080P", bestQuality.episode.title)
+        assertSame(multiQuality, bestQuality.detail)
+
+        val moviePrimary = show.copy(detailUrl = "/movie-a", sourceLines = listOf(named("m1", "HD")))
+        val movieBackup = show.copy(
+            site = VodSite.GIMY_TV,
+            detailUrl = "/movie-b",
+            sourceLines = listOf(named("m2", "正片", "預告片")),
+        )
+        val movieCatalog = EpisodeCatalog(moviePrimary, 0, listOf(movieBackup))
+        val movieFallback = movieCatalog.fallback("HD", setOf("/movie-a"))!!
+        assertEquals("正片", movieFallback.episode.title)
+        assertSame(movieBackup, movieFallback.detail)
+    }
+
     @Test fun savedGroupKeepsOtherUrlsWithoutNestedCopies() {
         val a = VodItem(show.site, "show", "/a")
         val b = a.copy(detailUrl = "/b", alternateSources = listOf(a))

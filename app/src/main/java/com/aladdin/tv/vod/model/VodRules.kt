@@ -55,9 +55,44 @@ object VodRules {
         if (title.isBlank()) return null
         val key = episodeKey(title)
         lines.forEachIndexed { index, line ->
-            val episode = line.episodes.singleOrNull { it.title == title }
-                ?: line.episodes.singleOrNull { episodeKey(it.title) == key }
+            val episode = matchEpisodeInLine(line.episodes, title, key)
             if (episode != null) return index to episode
+        }
+        return null
+    }
+
+    internal fun qualityRank(title: String): Int {
+        val raw = title.lowercase()
+        return when {
+            Regex("""(?<!\d)8k|4320p""").containsMatchIn(raw) -> 4320
+            Regex("""(?<!\d)4k|2160p|uhd""").containsMatchIn(raw) -> 2160
+            Regex("""1440p|2k""").containsMatchIn(raw) -> 1440
+            Regex("""1080[pi]|fhd|藍光|蓝光""").containsMatchIn(raw) -> 1080
+            Regex("""720[pi]|超清""").containsMatchIn(raw) -> 720
+            Regex("""hd|高清""").containsMatchIn(raw) -> 600
+            Regex("""480[pi]|sd""").containsMatchIn(raw) -> 480
+            Regex("""360[pi]""").containsMatchIn(raw) -> 360
+            else -> 0
+        }
+    }
+
+    /**
+     * 在單一線路中尋找對應集數：
+     * - 標題完全相同且唯一時直接命中；完全相同但重複出現視為語意不明回傳 null。
+     * - 正規化 key 命中多筆時，僅於屬於可區分畫質變體（如 1080P／720P）時擇優挑選最高畫質，避免整條線路被跳過。
+     */
+    internal fun matchEpisodeInLine(episodes: List<VodEpisode>, title: String, key: String = episodeKey(title)): VodEpisode? {
+        val playable = episodes.filter { it.playUrl.isNotBlank() }
+        val exact = playable.filter { it.title == title }
+        if (exact.size == 1) return exact[0]
+        if (exact.size > 1) return null
+        val byKey = playable.filter { episodeKey(it.title) == key }
+        if (byKey.size == 1) return byKey[0]
+        if (byKey.size > 1) {
+            val ranked = byKey.map { it to qualityRank(it.title) }
+            if (ranked.map { it.second }.distinct().size == byKey.size) {
+                return ranked.maxBy { it.second }.first
+            }
         }
         return null
     }
@@ -151,7 +186,11 @@ object VodRules {
     internal fun conflict(a: VodItem, b: VodItem): String? {
         val yearA = a.year.toIntOrNull()?.takeIf { it in 1800..2199 }
         val yearB = b.year.toIntOrNull()?.takeIf { it in 1800..2199 }
-        if (yearA != null && yearB != null && yearA != yearB) return "year"
+        if (yearA != null && yearB != null) {
+            val diff = kotlin.math.abs(yearA - yearB)
+            // 跨站允許跨年檔期 1 年標註差異；同站或相差 2 年以上視為不同版本／重拍
+            if (diff >= 2 || (diff == 1 && a.site == b.site)) return "year"
+        }
         val left = country(a.regionTag)
         val right = country(b.regionTag)
         if (left != null && right != null && left != right) return "region"

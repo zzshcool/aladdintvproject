@@ -78,7 +78,7 @@ class VodRepository(
     private val uiModeKey = "ui_mode_v1"
     private val themeModeKey = THEME_MODE_KEY
     var sortMode: VodSort
-        get() = VodSort.entries.find { it.name == prefs.getString("catalog_sort", null) } ?: VodSort.UPDATED
+        get() = VodSort.entries.find { it.name == prefs.getString("catalog_sort", null) } ?: VodSort.ORIGINAL
         set(value) { prefs.edit().putString("catalog_sort", value.name).apply() }
 
     fun enabledSites(): List<VodSite> {
@@ -486,8 +486,7 @@ class VodRepository(
             val matched = if (idx == selectedLineIndex) {
                 selectedEpisode
             } else {
-                line.episodes.singleOrNull { it.title == selectedEpisode.title }
-                    ?: line.episodes.singleOrNull { VodRules.episodeKey(it.title) == normalizedTarget }
+                VodRules.matchEpisodeInLine(line.episodes, selectedEpisode.title, normalizedTarget)
             }
             if (matched != null) {
                 result.add(
@@ -833,6 +832,7 @@ class VodRepository(
                     put("showTitle", f.showTitle)
                     put("detailUrl", f.detailUrl)
                     put("posterUrl", f.posterUrl)
+                    put("alternates", encodeAlternates(f.alternateSources))
                     put("remark", f.remark)
                     put("savedAt", f.savedAt)
                 }
@@ -848,6 +848,7 @@ class VodRepository(
                     put("showTitle", h.showTitle)
                     put("detailUrl", h.detailUrl)
                     put("posterUrl", h.posterUrl)
+                    put("alternates", encodeAlternates(h.alternateSources))
                     put("episodeTitle", h.episodeTitle)
                     put("playUrl", h.playUrl)
                     put("sourceName", h.sourceName)
@@ -889,12 +890,17 @@ class VodRepository(
                         showTitle = title,
                         detailUrl = detailUrl,
                         posterUrl = obj.optString("posterUrl", ""),
+                        alternateSources = decodeAlternates(obj),
                         remark = obj.optString("remark", ""),
                         savedAt = obj.optLong("savedAt", System.currentTimeMillis()),
                     )
                     val existing = mergedFavs[detailUrl]
-                    if (existing == null || incoming.savedAt > existing.savedAt) {
+                    if (existing == null) {
                         mergedFavs[detailUrl] = incoming
+                    } else {
+                        val mergedAlts = VodRules.alternates(detailUrl, incoming.alternateSources, existing.alternateSources)
+                        val base = if (incoming.savedAt > existing.savedAt) incoming else existing
+                        mergedFavs[detailUrl] = base.copy(alternateSources = mergedAlts)
                     }
                 }
             }
@@ -919,6 +925,7 @@ class VodRepository(
                         showTitle = obj.optString("showTitle", ""),
                         detailUrl = detailUrl,
                         posterUrl = obj.optString("posterUrl", ""),
+                        alternateSources = decodeAlternates(obj),
                         episodeTitle = obj.optString("episodeTitle", ""),
                         playUrl = playUrl,
                         sourceName = obj.optString("sourceName", ""),
@@ -928,8 +935,12 @@ class VodRepository(
                         durationSec = obj.optInt("durationSec", 0).coerceAtLeast(0),
                     )
                     val existing = mergedHist[detailUrl]
-                    if (existing == null || incoming.updatedAt > existing.updatedAt) {
+                    if (existing == null) {
                         mergedHist[detailUrl] = incoming
+                    } else {
+                        val mergedAlts = VodRules.alternates(detailUrl, incoming.alternateSources, existing.alternateSources)
+                        val base = if (incoming.updatedAt > existing.updatedAt) incoming else existing
+                        mergedHist[detailUrl] = base.copy(alternateSources = mergedAlts)
                     }
                 }
             }

@@ -128,7 +128,7 @@ class VodRulesTest {
         assertEquals(2, card.totalSiteCount)
         assertEquals(2, card.alternateSources.size)
         assertEquals("更新至第77集", VodRules.cardRemark(card))
-        for (conflict in listOf(delayed.copy(year = "2025"), delayed.copy(regionTag = "日本"))) {
+        for (conflict in listOf(delayed.copy(year = "2024"), delayed.copy(regionTag = "日本"))) {
             val separate = merger.mergePages(listOf(first.copy(regionTag = "韓國")), listOf(conflict), true)
             assertEquals(2, merger.mergePosters(separate) { 100L }.size)
         }
@@ -174,7 +174,7 @@ class VodRulesTest {
         assertEquals(2, merge(other.copy(title = "家族關係證明第二季")).size)
         assertEquals(2, merge(other.copy(title = "家族關係證明電影版")).size)
         assertEquals(2, merge(other.copy(title = "家族關係證明特別篇")).size)
-        assertEquals(2, merge(other.copy(year = "2025")).size)
+        assertEquals(2, merge(other.copy(year = "2024")).size)
         assertEquals(2, merge(other.copy(regionTag = "日本")).size)
         assertEquals(2, merge(other.copy(remark = "")).size)
         assertEquals(2, merge(other.copy(remark = "更新至97集")).size)
@@ -257,7 +257,7 @@ class VodRulesTest {
     @Test fun conflictingTitlesStaySeparate() {
         for ((first, second) in listOf(
             "心機（臺劇）" to "心機（日劇）",
-            "慾望的陷阱2026" to "慾望的陷阱(2025)",
+            "慾望的陷阱2026" to "慾望的陷阱(2024)",
             "有愛我們牀上談第二季" to "有愛我們床上談第一季",
             "女帝之路外傳" to "女帝",
             "1988" to "1989",
@@ -315,7 +315,10 @@ class VodRulesTest {
 
     @Test fun versions() {
         assertTrue(VodRules.compatible(a,b))
-        assertFalse(VodRules.compatible(a.copy(year="2025"), b.copy(year="2026")))
+        // 跨站允許跨年檔期 1 年誤差；2 年以上或同站異年維持拆分
+        assertTrue(VodRules.compatible(a.copy(year="2025"), b.copy(year="2026")))
+        assertFalse(VodRules.compatible(a.copy(year="2024"), b.copy(year="2026")))
+        assertFalse(VodRules.compatible(a.copy(year="2025"), a.copy(detailUrl="a2", year="2026")))
         assertFalse(VodRules.compatible(a.copy(regionTag="香港"), b.copy(regionTag="台灣")))
         assertTrue(VodRules.compatible(a.copy(regionTag="臺灣"), b.copy(regionTag="台灣")))
         assertFalse(VodRules.compatible(a.copy(year="2025"), a.copy(year="2025")))
@@ -490,9 +493,18 @@ class VodRulesTest {
 
     @Test fun remakeSpecialAndSeasonConflicts() {
         val first = a.copy(title = "星空（2025）")
-        for (label in listOf("星空(2026)", "星空【特別篇】", "星空 第二季", "星空2")) {
+        for (label in listOf("星空(2023)", "星空【特別篇】", "星空 第二季", "星空2")) {
             assertEquals(2, merger.mergePages(listOf(first), listOf(b.copy(title = label)), true).size)
         }
+    }
+
+    @Test fun unrelatedTitlePosterMergeRequiresTightDistance() {
+        val first = a.copy(title = "晨光咖啡廳", posterUrl = "p1", remark = "更新至第2集", year = "2026", regionTag = "韓國")
+        val unrelated = b.copy(title = "午夜美術館", posterUrl = "p2", remark = "更新至第2集", year = "2026", regionTag = "韓國")
+        assertEquals(2, merger.mergePosters(listOf(first, unrelated)) { if (it == "p1") 0L else 0b11L }.size)
+        val ongoingA = first.copy(remark = "更新至第6集")
+        val ongoingB = unrelated.copy(remark = "更新至第6集")
+        assertEquals(1, merger.mergePosters(listOf(ongoingA, ongoingB)) { if (it == "p1") 0L else 0b1L }.size)
     }
 
     @Test fun versionChoicesSurviveMerge() {

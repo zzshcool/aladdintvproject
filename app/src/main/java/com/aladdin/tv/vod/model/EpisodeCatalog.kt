@@ -52,22 +52,41 @@ internal class EpisodeCatalog(
         byUrl[url]?.let { return it }
         if (title.isBlank()) return null
         val key = VodRules.episodeKey(title)
-        return entries.singleOrNull { VodRules.episodeKey(it.episode.title) == key }
+        val matched = VodRules.matchEpisodeInLine(episodes, title, key) ?: return null
+        return byUrl[matched.playUrl]
     }
 
     val firstPlayable get() = episodes.firstOrNull { !VodRules.isExtra(it.title) }
 
-    fun fallback(title: String, tried: Set<String>): Entry? {
-        if (VodRules.isExtra(title) || VodRules.episodeOrder(title) == null) return null
+    fun findInDetail(detail: VodDetail, title: String, singleFeature: Boolean = false): Entry? {
+        if (VodRules.isExtra(title)) return null
         val key = VodRules.episodeKey(title)
+        val hasOrder = VodRules.episodeOrder(title) != null
+        detail.sourceLines.forEachIndexed { index, line ->
+            val match = VodRules.matchEpisodeInLine(line.episodes, title, key)
+            if (match != null && !VodRules.isExtra(match.title)) {
+                return Entry(detail, index, match)
+            }
+            // 電影或單集無編號作品（如 HD／正片／全集），允許對應備援線路的唯一正片
+            if (!hasOrder && singleFeature) {
+                val singlePlayable = line.episodes
+                    .filter { it.playUrl.isNotBlank() && !VodRules.isExtra(it.title) }
+                    .singleOrNull()
+                if (singlePlayable != null && VodRules.episodeOrder(singlePlayable.title) == null) {
+                    return Entry(detail, index, singlePlayable)
+                }
+            }
+        }
+        return null
+    }
+
+    fun fallback(title: String, tried: Set<String>): Entry? {
+        if (VodRules.isExtra(title)) return null
+        val singleFeature = VodRules.episodeOrder(title) == null &&
+            episodes.count { !VodRules.isExtra(it.title) } == 1
         for (detail in details) {
             if (detail.detailUrl in tried) continue
-            detail.sourceLines.forEachIndexed { index, line ->
-                val match = line.episodes.singleOrNull {
-                    it.playUrl.isNotBlank() && VodRules.episodeKey(it.title) == key
-                }
-                if (match != null) return Entry(detail, index, match)
-            }
+            findInDetail(detail, title, singleFeature = singleFeature)?.let { return it }
         }
         return null
     }

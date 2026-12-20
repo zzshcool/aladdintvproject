@@ -23,6 +23,7 @@ import java.util.Locale
 
 class VodUpdateController(
     private val activity: AppCompatActivity,
+    private val showManagedDialog: ((AlertDialog) -> Unit)? = null,
     private val onUpdateAvailableChanged: (VodAppVersionInfo?) -> Unit,
 ) {
     private val updateManager = VodUpdateManager(activity)
@@ -180,8 +181,7 @@ class VodUpdateController(
             }
         }
 
-        activeDialog = dialog
-        dialog.show()
+        presentDialog(dialog)
     }
 
     private fun showUpdateAvailableDialog(
@@ -235,8 +235,7 @@ class VodUpdateController(
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(Color.parseColor("#E5A93C"))
         }
-        activeDialog = dialog
-        dialog.show()
+        presentDialog(dialog)
     }
 
     private fun startDownloadAndInstall(remote: VodAppVersionInfo) {
@@ -254,8 +253,7 @@ class VodUpdateController(
             }
             .create()
 
-        activeDialog = dialog
-        dialog.show()
+        presentDialog(dialog)
 
         downloadJob?.cancel()
         downloadJob = activity.lifecycleScope.launch {
@@ -338,8 +336,17 @@ class VodUpdateController(
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(Color.parseColor("#E5A93C"))
         }
+        presentDialog(dialog)
+    }
+
+    private fun presentDialog(dialog: AlertDialog) {
         activeDialog = dialog
-        dialog.show()
+        val manager = showManagedDialog
+        if (manager != null) {
+            manager(dialog)
+        } else {
+            dialog.show()
+        }
     }
 
     private fun launchApkInstaller(apkFile: File) {

@@ -45,9 +45,9 @@
     <string name="vod_aspect_fit">Fit</string>
     <string name="vod_aspect_fill">Fill</string>
 
-    <string name="vod_switch_source">Switch Source</string>
-    <string name="vod_source_drawer_title">Switch Playback Source</string>
-    <string name="vod_source_drawer_hint">If the current source stalls or fails, pick another line or search other sites.</string>
+    <string name="vod_switch_source">Switch Line</string>
+    <string name="vod_source_drawer_title">Switch Playback Line</string>
+    <string name="vod_source_drawer_hint">If the current line stalls or fails, pick another line or switch to another site.</string>
     <string name="vod_source_active">Active</string>
     <string name="vod_mode_raw_web">Web Page</string>
     <string name="vod_mode_theater">Theater</string>
@@ -92,7 +92,7 @@
     <string name="vod_search_history_title">Recent Searches</string>
     <string name="vod_search_history_empty">No search history yet</string>
     <string name="vod_search_history_clear">Clear History</string>
-    <string name="vod_player_osd_hint">OK Play/Pause · Left/Right ±10s · Up Menu · Down Sources</string>
+    <string name="vod_player_osd_hint">OK Play/Pause · Left/Right ±10s · Up Menu · Down Lines</string>
     <string name="vod_year_all">All Years</string>
     <string name="vod_year_all_short">All</string>
     <string name="vod_year_section_label">Year</string>

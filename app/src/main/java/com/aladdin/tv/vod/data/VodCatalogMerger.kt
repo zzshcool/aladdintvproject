@@ -110,7 +110,7 @@ internal class VodCatalogMerger(private val itemScore: (VodItem) -> Int) {
 
     private val editionMarkers = Regex("""第\d+[季部]|电影|剧场版|特别篇|番外|外传|前传|续集|\d+$""")
 
-    private fun posterCompatible(first: VodItem, second: VodItem): Boolean {
+    private fun posterCompatible(first: VodItem, second: VodItem, distance: Int): Boolean {
         val a = VodTitle.identify(first).key
         val b = VodTitle.identify(second).key
         if (a.isBlank() || b.isBlank()) return false
@@ -139,9 +139,9 @@ internal class VodCatalogMerger(private val itemScore: (VodItem) -> Int) {
         }
         val shared = a.toSet().intersect(b.toSet()).size
         if (shared >= 2 && shared * 2 >= minOf(a.length, b.length)) return true
-        // Unrelated translations need corroboration from both catalogs.
+        // 完全無關譯名需近乎相同海報（漢明距離 <= 1）且已播較多集數，降低誤併風險
         val region = VodRules.country(first.regionTag) ?: return false
-        return episode > 1 && first.year.toIntOrNull() in 1800..2199 &&
+        return distance <= 1 && episode >= 4 && first.year.toIntOrNull() in 1800..2199 &&
             first.year == second.year && region == VodRules.country(second.regionTag)
     }
 
@@ -156,11 +156,15 @@ internal class VodCatalogMerger(private val itemScore: (VodItem) -> Int) {
                 continue
             }
             val bands = IntArray(4) { (it shl 16) or ((hash ushr (16 * it)).toInt() and 65535) }
-            val candidates = linkedSetOf<Int>()
+            val candidates = LinkedHashMap<Int, Int>()
             for (band in bands) index[band]?.forEach { (pos, other) ->
-                if ((hash xor other).countOneBits() <= 3) candidates.add(pos)
+                val dist = (hash xor other).countOneBits()
+                if (dist <= 3) {
+                    val prev = candidates[pos]
+                    if (prev == null || dist < prev) candidates[pos] = dist
+                }
             }
-            val pos = candidates.singleOrNull { posterCompatible(result[it], card) }
+            val pos = candidates.entries.singleOrNull { (idx, dist) -> posterCompatible(result[idx], card, dist) }?.key
             if (pos == null) {
                 for (band in bands) index.getOrPut(band) { mutableListOf() }.add(result.size to hash)
                 result.add(card)

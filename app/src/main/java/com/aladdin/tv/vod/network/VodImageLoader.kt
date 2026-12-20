@@ -36,7 +36,6 @@ class VodImageLoader(
     private val lockStripes = Array(64) { Any() }
     private val posterSlots = Semaphore(if (Runtime.getRuntime().maxMemory() <= 128L * 1024 * 1024) 3 else 6)
     private val fingerprints = LruCache<String, Long>(2048)
-    internal var onPosterReady: (() -> Unit)? = null
     internal fun fingerprint(url: String): Long? = fingerprints.get(url)
 
     // IO only. Never initiate a download or populate the display bitmap cache here.
@@ -144,7 +143,6 @@ class VodImageLoader(
                 imageView.alpha = 0.25f
                 imageView.setImageBitmap(bitmap)
                 imageView.animate().alpha(1f).setDuration(120L).start()
-                if (fingerprint(url) != null) onPosterReady?.invoke()
             }
         }
         imageView.setTag(R.id.vod_tag_image_job, job)
@@ -168,6 +166,8 @@ class VodImageLoader(
                 val now = System.currentTimeMillis()
                 if (now - file.lastModified() >= touchIntervalMs) {
                     runCatching { file.setLastModified(now) }
+                    val sidecar = File(diskFolder, file.name + ".dh1")
+                    if (sidecar.isFile) runCatching { sidecar.setLastModified(now) }
                 }
                 runCatching { file.readBytes() }.getOrNull()
             } else {
@@ -260,19 +260,38 @@ class VodImageLoader(
 
     private fun pruneDiskCache() {
         val now = System.currentTimeMillis()
+        val allFiles = diskFolder.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") } ?: return
+        val mainNames = HashSet<String>()
+        val mainFiles = ArrayList<File>(allFiles.size)
+        val sidecars = ArrayList<File>()
+        for (f in allFiles) {
+            if (f.name.endsWith(".dh1")) {
+                sidecars.add(f)
+            } else {
+                mainNames.add(f.name)
+                mainFiles.add(f)
+            }
+        }
+        // 清理失去主圖的孤兒 .dh1 sidecar
+        for (sc in sidecars) {
+            val baseName = sc.name.removeSuffix(".dh1")
+            if (baseName !in mainNames) sc.delete()
+        }
         var total = 0L
-        diskFolder.listFiles()
-            ?.filter { it.isFile && !it.name.endsWith(".tmp") }
-            ?.sortedByDescending { it.lastModified() }
-            ?.forEach { f ->
-                val age = (now - f.lastModified()).coerceAtLeast(0L)
-                if (age > maxDiskAgeMs) {
+        mainFiles.sortedByDescending { it.lastModified() }.forEach { f ->
+            val age = (now - f.lastModified()).coerceAtLeast(0L)
+            val sidecar = File(diskFolder, f.name + ".dh1")
+            if (age > maxDiskAgeMs) {
+                f.delete()
+                if (sidecar.isFile) sidecar.delete()
+            } else {
+                total += f.length() + if (sidecar.isFile) sidecar.length() else 0L
+                if (total > maxDiskBytes) {
                     f.delete()
-                } else {
-                    total += f.length()
-                    if (total > maxDiskBytes) f.delete()
+                    if (sidecar.isFile) sidecar.delete()
                 }
             }
+        }
     }
 
     fun diskCacheSizeBytes(): Long = runCatching {

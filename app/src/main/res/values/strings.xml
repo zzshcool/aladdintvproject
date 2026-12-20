@@ -45,9 +45,9 @@
     <string name="vod_aspect_fit">原比例</string>
     <string name="vod_aspect_fill">滿版</string>
 
-    <string name="vod_switch_source">切換來源</string>
-    <string name="vod_source_drawer_title">切換播放來源</string>
-    <string name="vod_source_drawer_hint">若目前來源卡頓或無法播放，可直接切換其他片源或改搜其他網站。</string>
+    <string name="vod_switch_source">切換線路</string>
+    <string name="vod_source_drawer_title">切換播放線路</string>
+    <string name="vod_source_drawer_hint">若目前線路卡頓或無法播放，可直接切換其他線路或切換其他站點。</string>
     <string name="vod_source_active">目前</string>
     <string name="vod_mode_raw_web">原網頁</string>
     <string name="vod_mode_theater">劇院</string>
@@ -92,7 +92,7 @@
     <string name="vod_search_history_title">最近搜尋紀錄</string>
     <string name="vod_search_history_empty">尚無搜尋紀錄</string>
     <string name="vod_search_history_clear">清除搜尋紀錄</string>
-    <string name="vod_player_osd_hint">OK 暫停／播放 · 左右 快進退（連按加速）· 上 選單 · 下 切換來源 · CH± 上下集</string>
+    <string name="vod_player_osd_hint">OK 暫停／播放 · 左右 快進退（連按加速）· 上 選單 · 下 切換線路 · CH± 上下集</string>
     <string name="vod_seek_back_10">-10s</string>
     <string name="vod_seek_fwd_10">+10s</string>
     <string name="vod_pause">暫停</string>

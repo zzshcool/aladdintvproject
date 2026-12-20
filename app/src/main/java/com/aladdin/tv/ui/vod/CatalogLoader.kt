@@ -37,7 +37,6 @@ internal class CatalogLoader(
     private val repository: VodRepository,
     private val imageLoader: VodImageLoader,
     private val catalogAdapter: VodPosterAdapter,
-    private val schedulePosterMerge: () -> Unit,
     private val notifyInitialCatalogReady: () -> Unit,
     private val refreshYearOptionsIfNeeded: (Int) -> Unit,
     private val showBrowseMessage: (String, Boolean) -> Unit,
@@ -89,7 +88,6 @@ internal class CatalogLoader(
         currentCoroutineContext().ensureActive()
         request.requireCurrent(filter)
         catalogAdapter.submit(ready)
-        schedulePosterMerge()
     }
 
     fun search(trimmed: String, request: CatalogFilter) {
