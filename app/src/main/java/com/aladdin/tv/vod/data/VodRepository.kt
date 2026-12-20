@@ -559,6 +559,43 @@ class VodRepository(
 
     // ==================== 我的收藏 ====================
 
+    private fun encodeAlternates(items: List<VodItem>) = JSONArray().apply {
+        items.forEach { item ->
+            put(JSONObject().put("site", item.site.id).put("url", item.detailUrl)
+                .put("title", item.title).put("poster", item.posterUrl).put("remark", item.remark))
+        }
+    }
+
+    private fun decodeAlternates(obj: JSONObject): List<VodItem> {
+        val array = obj.optJSONArray("alternates") ?: return emptyList()
+        return buildList {
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                val site = VodSite.fromId(item.optString("site")) ?: continue
+                val url = item.optString("url")
+                if (url.isNotBlank()) add(VodItem(site, item.optString("title"), url,
+                    item.optString("poster"), item.optString("remark")))
+            }
+        }
+    }
+
+    fun updateSavedGroup(group: List<VodItem>) = synchronized(userDataLock) {
+        if (group.size < 2) return@synchronized
+        val urls = group.map { it.detailUrl }.toSet()
+        val favorites = getFavorites()
+        val updated = favorites.map { favorite ->
+            if (favorite.detailUrl !in urls) favorite
+            else favorite.copy(alternateSources = VodRules.alternates(favorite.detailUrl, group, favorite.alternateSources))
+        }
+        if (updated != favorites) saveFavoritesLocked(updated)
+        val history = getWatchHistory()
+        val latest = history.filter { it.detailUrl in urls }.maxByOrNull { it.updatedAt } ?: return@synchronized
+        val merged = history.filter { it.detailUrl !in urls || it === latest }.map {
+            if (it !== latest) it else it.copy(alternateSources = VodRules.alternates(it.detailUrl, group, it.alternateSources))
+        }
+        if (merged != history) saveWatchHistoryListLocked(merged)
+    }
+
     fun getFavorites(): List<VodFavoriteItem> = synchronized(userDataLock) {
         favoritesCache?.let { return it }
         val raw = prefs.getString(favoritesKey, null)
@@ -580,6 +617,7 @@ class VodRepository(
                             showTitle = obj.optString("showTitle", ""),
                             detailUrl = detailUrl,
                             posterUrl = obj.optString("posterUrl", ""),
+                            alternateSources = decodeAlternates(obj),
                             remark = obj.optString("remark", ""),
                             savedAt = obj.optLong("savedAt", 0L),
                         )
@@ -623,7 +661,7 @@ class VodRepository(
     fun isFavorite(detailUrl: String): Boolean =
         getFavorites().any { it.detailUrl == detailUrl }
 
-    fun toggleFavorite(detail: VodDetail): Boolean = synchronized(userDataLock) {
+    fun toggleFavorite(detail: VodDetail, group: List<VodItem> = emptyList()): Boolean = synchronized(userDataLock) {
         val current = getFavorites().toMutableList()
         val existingIdx = current.indexOfFirst { it.detailUrl == detail.detailUrl }
         val nowFavorite: Boolean
@@ -642,6 +680,7 @@ class VodRepository(
                     posterUrl = detail.posterUrl,
                     remark = detail.remark,
                     savedAt = System.currentTimeMillis(),
+                    alternateSources = VodRules.alternates(detail.detailUrl, group),
                 )
             )
             nowFavorite = true
@@ -660,6 +699,7 @@ class VodRepository(
                     put("showTitle", item.showTitle)
                     put("detailUrl", item.detailUrl)
                     put("posterUrl", item.posterUrl)
+                    put("alternates", encodeAlternates(item.alternateSources))
                     put("remark", item.remark)
                     put("savedAt", item.savedAt)
                 }
@@ -692,6 +732,7 @@ class VodRepository(
                             showTitle = obj.optString("showTitle", ""),
                             detailUrl = detailUrl,
                             posterUrl = obj.optString("posterUrl", ""),
+                            alternateSources = decodeAlternates(obj),
                             episodeTitle = obj.optString("episodeTitle", ""),
                             playUrl = playUrl,
                             sourceName = obj.optString("sourceName", ""),
@@ -719,7 +760,7 @@ class VodRepository(
             durationSec = entry.durationSec.takeIf { it > 0 } ?: prevSameEp.durationSec,
         )
         val current = existingList
-            .filterNot { it.detailUrl == entry.detailUrl }
+            .filterNot { old -> old.detailUrl == entry.detailUrl || entry.alternateSources.any { it.detailUrl == old.detailUrl } }
             .toMutableList()
         current.add(0, merged)
         saveWatchHistoryListLocked(current.take(maxHistoryCount))
@@ -754,6 +795,7 @@ class VodRepository(
                     put("showTitle", item.showTitle)
                     put("detailUrl", item.detailUrl)
                     put("posterUrl", item.posterUrl)
+                    put("alternates", encodeAlternates(item.alternateSources))
                     put("episodeTitle", item.episodeTitle)
                     put("playUrl", item.playUrl)
                     put("sourceName", item.sourceName)

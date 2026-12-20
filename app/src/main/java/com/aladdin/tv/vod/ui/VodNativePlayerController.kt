@@ -143,6 +143,14 @@ class VodNativePlayerController(
 
         exo.playbackParameters = PlaybackParameters(playbackRate)
         exo.addListener(object : Player.Listener {
+            private var reportedPlaying = false
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (token != playbackToken || !isPlaying || reportedPlaying) return
+                reportedPlaying = true
+                onPlaybackStarted()
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (token != playbackToken) return
                 if (playbackState != Player.STATE_BUFFERING) guard.interrupt()
@@ -165,7 +173,6 @@ class VodNativePlayerController(
                                 exo.seekTo(resume * 1000L)
                                 onPlaybackResumed(resume)
                             }
-                            onPlaybackStarted()
                             startProgressTicker(token)
                         }
                     }

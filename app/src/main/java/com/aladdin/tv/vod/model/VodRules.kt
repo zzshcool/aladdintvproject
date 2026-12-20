@@ -16,7 +16,8 @@ object VodRules {
         val unique = episodes.filter { it.playUrl.isNotBlank() }.distinctBy { it.playUrl }
         val index = unique.indexOfFirst { it.playUrl == current.playUrl }
         if (index < 0) return null
-        return unique.getOrNull(index + direction)
+        val adjacent = generateSequence(index + direction) { it + direction }.takeWhile { it in unique.indices }
+        return adjacent.map { unique[it] }.firstOrNull { !isExtra(it.title) }
     }
 
     fun historyPosition(position: Int, duration: Int, ended: Boolean): Int =
@@ -61,6 +62,10 @@ object VodRules {
         return null
     }
 
+    fun alternates(url: String, group: List<VodItem>, saved: List<VodItem> = emptyList()) =
+        (group + saved).filterNot { it.detailUrl == url }.distinctBy { it.detailUrl }
+            .map { it.copy(alternateSources = emptyList()) }
+
     fun latestHistory(history: List<VodWatchHistoryItem>, url: String, group: List<VodItem>): VodWatchHistoryItem? {
         val urls = group.mapTo(mutableSetOf(url)) { it.detailUrl }
         return history.asSequence().filter { it.detailUrl in urls }.maxByOrNull { it.updatedAt }
@@ -101,13 +106,43 @@ object VodRules {
     private val episodeCount = Regex("""(?:更新至|更新到|全|第|EP)\s*0*(\d{1,5})\s*(?:集|期|話|话|$)""", RegexOption.IGNORE_CASE)
     fun progress(label: String): Int? = dateKey(label) ?: episodeCount.find(label)?.groupValues?.get(1)?.toIntOrNull()
 
+    private val quality = Regex("""(?i)(?:2160|1440|1080|720|480|360)[pi]|(?<!\d)[48]k|uhd|fhd|hd|sd|藍光|蓝光|超清|高清""")
+    private val season = Regex("""(?:s|第)(\d+)(?:e|季第?)(\d+)""")
+    private val extra = Regex("""預告|预告|花絮|番外|特別篇|特别篇|加更|精華|精华|trailer|preview""", RegexOption.IGNORE_CASE)
+    fun isExtra(title: String) = extra.containsMatchIn(title)
+    private fun cleanEpisode(title: String): String {
+        val raw = title.lowercase().filterNot { it.isWhitespace() }
+        return quality.replace(raw, "").trim('(', ')', '[', ']', '【', '】', '-', '_').ifBlank { raw }
+    }
+
+    data class EpisodeOrder(val season: Int, val index: Int, val dated: Boolean)
+    fun episodeOrder(title: String): EpisodeOrder? {
+        val clean = cleanEpisode(title)
+        dateKey(clean)?.let { return EpisodeOrder(0, it, true) }
+        season.find(clean)?.let {
+            return EpisodeOrder(it.groupValues[1].toIntOrNull() ?: return null,
+                it.groupValues[2].toIntOrNull() ?: return null, false)
+        }
+        if (quality.matches(clean)) return null
+        val index = number.find(clean)?.value?.toIntOrNull() ?: return null
+        return EpisodeOrder(0, index, false)
+    }
+
+    fun gap(a: VodEpisode, b: VodEpisode): Boolean {
+        val left = episodeOrder(a.title) ?: return false
+        val right = episodeOrder(b.title) ?: return false
+        return !left.dated && !right.dated && left.season == right.season &&
+            kotlin.math.abs(right.index - left.index) > 1
+    }
+
     fun episodeKey(title: String): String {
-        val clean = title.lowercase().filterNot { it.isWhitespace() }
+        val clean = cleanEpisode(title)
         val day = dateKey(clean)
         val numbers = number.findAll(if (day == null) clean else date.replaceFirst(clean, ""))
             .joinToString(".") { it.value.trimStart('0').ifEmpty { "0" } }
         if (day == null && numbers.isEmpty()) return clean
-        return day.toString() + ":" + numbers + ":" + parts.findAll(clean).joinToString { it.value }
+        val suffix = parts.findAll(clean).joinToString { it.value }
+        return "$day:$numbers:$suffix" + if (isExtra(clean)) ":extra" else ""
     }
 
     fun compatible(a: VodItem, b: VodItem): Boolean = conflict(a, b) == null

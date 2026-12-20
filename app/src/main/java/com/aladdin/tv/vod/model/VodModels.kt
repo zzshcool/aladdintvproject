@@ -190,6 +190,7 @@ data class VodWatchHistoryItem(
     val updatedAt: Long,
     val positionSec: Int = 0,
     val durationSec: Int = 0,
+    val alternateSources: List<VodItem> = emptyList(),
 ) {
     val progressPercent: Int
         get() = if (durationSec > 0 && positionSec > 0) {
@@ -206,4 +207,5 @@ data class VodFavoriteItem(
     val posterUrl: String,
     val remark: String,
     val savedAt: Long,
+    val alternateSources: List<VodItem> = emptyList(),
 )

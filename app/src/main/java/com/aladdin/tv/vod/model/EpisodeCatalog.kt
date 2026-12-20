@@ -7,6 +7,7 @@ internal class EpisodeCatalog(
     others: List<VodDetail> = emptyList(),
 ) {
     data class Entry(val detail: VodDetail, val lineIndex: Int, val episode: VodEpisode)
+    private val details = listOf(primary) + others
     private val entries: List<Entry>
     val episodes: List<VodEpisode>
     private val byUrl: Map<String, Entry>
@@ -15,7 +16,7 @@ internal class EpisodeCatalog(
         val rows = mutableListOf<Entry>()
         val seen = hashSetOf<String>()
         val urls = hashSetOf<String>()
-        for (detail in listOf(primary) + others) {
+        for (detail in details) {
             val lines = detail.sourceLines
             val indices = lines.indices.sortedBy { if (detail === primary && it == preferred) 0 else 1 }
             for (idx in indices) {
@@ -31,13 +32,17 @@ internal class EpisodeCatalog(
                 seen.addAll(lineKeys)
             }
         }
-        // Preserve the site's order for a single list, movies and date-based programmes.
-        val numbered = rows.filter { number(it.episode) != null }
-        entries = if (numbered.isEmpty() || rows.all {
-                it.detail === rows.first().detail && it.lineIndex == rows.first().lineIndex
-            }) rows else {
-            val sorted = numbered.sortedBy { number(it.episode) }.iterator()
-            rows.map { if (number(it.episode) == null) it else sorted.next() }
+        // Sort within the same kind of slot. Movies and unnumbered specials retain their positions.
+        val order = rows.associate { it.episode.playUrl to VodRules.episodeOrder(it.episode.title) }
+        val sorted = rows.filter { order[it.episode.playUrl] != null }
+            .groupBy { order.getValue(it.episode.playUrl)!!.dated }
+            .mapValues { (_, group) ->
+                group.sortedWith(compareBy<Entry> { order.getValue(it.episode.playUrl)!!.season }
+                    .thenBy { order.getValue(it.episode.playUrl)!!.index }
+                    .thenBy { VodRules.isExtra(it.episode.title) }).iterator()
+            }
+        entries = rows.map { row ->
+            order[row.episode.playUrl]?.let { sorted.getValue(it.dated).next() } ?: row
         }
         episodes = entries.map { it.episode }
         byUrl = entries.associateBy { it.episode.playUrl }
@@ -50,11 +55,20 @@ internal class EpisodeCatalog(
         return entries.singleOrNull { VodRules.episodeKey(it.episode.title) == key }
     }
 
-    companion object {
-        private val digits = Regex("""\d+""")
-        private fun number(ep: VodEpisode): Long? {
-            if (VodRules.dateKey(ep.title) != null) return null
-            return digits.find(ep.title)?.value?.toLongOrNull()
+    val firstPlayable get() = episodes.firstOrNull { !VodRules.isExtra(it.title) }
+
+    fun fallback(title: String, tried: Set<String>): Entry? {
+        if (VodRules.isExtra(title) || VodRules.episodeOrder(title) == null) return null
+        val key = VodRules.episodeKey(title)
+        for (detail in details) {
+            if (detail.detailUrl in tried) continue
+            detail.sourceLines.forEachIndexed { index, line ->
+                val match = line.episodes.singleOrNull {
+                    it.playUrl.isNotBlank() && VodRules.episodeKey(it.title) == key
+                }
+                if (match != null) return Entry(detail, index, match)
+            }
         }
+        return null
     }
 }

@@ -75,4 +75,78 @@ class EpisodeCatalogTest {
         assertNull(catalog.find("", "第1集"))
         assertEquals("/preview", catalog.find("", "第7集預告")?.episode?.playUrl)
     }
+
+    private fun named(id: String, vararg titles: String) = VodSourceLine(id, id,
+        titles.mapIndexed { i, title -> VodEpisode(title, "/$id/$i", i.toLong(), id) })
+
+    private fun catalog(vararg lines: VodSourceLine) =
+        EpisodeCatalog(show.copy(sourceLines = lines.toList()), 0)
+
+    @Test fun qualityVariantsDoNotRepeat() {
+        val merged = catalog(named("a", "第1集", "第2集"), named("b", "第1集1080P", "第2集 720p"))
+        assertEquals(listOf("第1集", "第2集"), merged.episodes.map { it.title })
+        assertEquals(VodRules.episodeKey("EP01"), VodRules.episodeKey("EP01 [4K]"))
+    }
+
+    @Test fun extrasAreSelectableButNotPartOfAutoplay() {
+        val merged = catalog(named("a", "第7集預告", "第8集花絮"), named("b", "第7集", "第8集"))
+        assertEquals(4, merged.episodes.size)
+        val first = merged.firstPlayable!!
+        assertEquals("第7集", first.title)
+        val next = VodRules.adjacentEpisode(merged.episodes, first, 1)!!
+        assertEquals("第8集", next.title)
+        assertEquals(first, VodRules.adjacentEpisode(merged.episodes, next, -1))
+        assertNull(VodRules.adjacentEpisode(merged.episodes, next, 1))
+        assertNull(catalog(named("a", "預告")).firstPlayable)
+    }
+
+    @Test fun descendingSingleLinePlaysForward() {
+        val merged = catalog(named("a", "第8集", "第7集", "第6集"))
+        assertEquals("第6集", merged.firstPlayable?.title)
+        assertEquals("第7集", VodRules.adjacentEpisode(merged.episodes, merged.firstPlayable!!, 1)?.title)
+    }
+
+    @Test fun seasonAndEpisodeSortNumerically() {
+        val merged = catalog(named("a", "S02E01", "S01E10"), named("b", "S01E02", "S01E01"))
+        assertEquals(listOf("S01E01","S01E02","S01E10","S02E01"), merged.episodes.map { it.title })
+        assertTrue(VodRules.gap(merged.episodes[1], merged.episodes[2]))
+        assertFalse(VodRules.gap(merged.episodes[2], merged.episodes[3]))
+    }
+
+    @Test fun dateOrderDoesNotRequireConsecutiveDays() {
+        val merged = catalog(named("a", "20261220", "20261219"), named("b", "2026-12-12", "20261219"))
+        assertEquals(listOf("2026-12-12", "20261219", "20261220"), merged.episodes.map { it.title })
+        assertFalse(VodRules.gap(merged.episodes[0], merged.episodes[1]))
+    }
+
+    @Test fun gapClosesAfterLateSource() {
+        val limited = named("a", "1", "3")
+        val initial = catalog(limited).episodes
+        assertTrue(VodRules.gap(initial[0], initial[1]))
+        val filled = catalog(limited, named("b", "2")).episodes
+        assertFalse(VodRules.gap(filled[0], filled[1]))
+        assertEquals("2", VodRules.adjacentEpisode(filled, initial[0], 1)?.title)
+    }
+
+    @Test fun fallbackUsesOnlyMatchingUntriedDetails() {
+        val preview = show.copy(detailUrl = "/preview", sourceLines = listOf(named("p", "第7集預告", "第6集")))
+        val mirror = show.copy(detailUrl = "/mirror", sourceLines = listOf(full))
+        val merged = EpisodeCatalog(show, 0, listOf(preview, mirror))
+        val alternate = merged.fallback("第7集", setOf("/show"))!!
+        assertEquals("/2/7", alternate.episode.playUrl)
+        assertSame(mirror, alternate.detail)
+        assertNull(merged.fallback("第7集", setOf("/show", "/mirror")))
+        assertNull(merged.fallback("第7集預告", emptySet()))
+        assertNull(VodRules.episodeOrder("1080P"))
+        val displayed = merged.find(alternate.episode.playUrl, alternate.episode.title)!!.episode
+        assertEquals("/1/8", VodRules.adjacentEpisode(merged.episodes, displayed, 1)?.playUrl)
+    }
+
+    @Test fun savedGroupKeepsOtherUrlsWithoutNestedCopies() {
+        val a = VodItem(show.site, "show", "/a")
+        val b = a.copy(detailUrl = "/b", alternateSources = listOf(a))
+        assertEquals(listOf(b.copy(alternateSources = emptyList())),
+            VodRules.alternates("/a", listOf(a, b), listOf(b)))
+        assertEquals(listOf(a), VodRules.alternates("/b", listOf(a, b)))
+    }
 }
