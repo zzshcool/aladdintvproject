@@ -35,6 +35,7 @@ private fun <T> RecyclerView.Adapter<*>.refreshRows(
 
 class VodNavRailAdapter(
     private val tvLargeMode: Boolean = false,
+    private val compactHeight: Boolean = false,
     private val onSelected: (Int, VodChipItem) -> Unit,
 ) : RecyclerView.Adapter<VodNavRailAdapter.NavViewHolder>() {
 
@@ -61,9 +62,10 @@ class VodNavRailAdapter(
         val view = LayoutInflater.from(parent.context).inflate(R.layout.item_vod_nav, parent, false) as TextView
         if (tvLargeMode) {
             val d = parent.resources.displayMetrics.density
-            view.layoutParams = view.layoutParams.apply { height = (38f * d).toInt() }
-            view.textSize = 17f
-            view.setPadding((12f * d).toInt(), 0, (12f * d).toInt(), 0)
+            val hDp = if (compactHeight) 32f else 38f
+            view.layoutParams = view.layoutParams.apply { height = (hDp * d).toInt() }
+            view.textSize = if (compactHeight) 15.5f else 17f
+            view.setPadding((10f * d).toInt(), 0, (10f * d).toInt(), 0)
         }
         return NavViewHolder(view)
     }
@@ -94,6 +96,7 @@ class VodNavRailAdapter(
 
 class VodYearRailAdapter(
     private val tvLargeMode: Boolean = false,
+    private val compactHeight: Boolean = false,
     private val onSelected: (Int, VodChipItem) -> Unit,
 ) : RecyclerView.Adapter<VodYearRailAdapter.YearViewHolder>() {
 
@@ -120,8 +123,9 @@ class VodYearRailAdapter(
         val view = LayoutInflater.from(parent.context).inflate(R.layout.item_vod_year, parent, false) as TextView
         if (tvLargeMode) {
             val d = parent.resources.displayMetrics.density
-            view.layoutParams = view.layoutParams.apply { height = (34f * d).toInt() }
-            view.textSize = 15.5f
+            val hDp = if (compactHeight) 29f else 34f
+            view.layoutParams = view.layoutParams.apply { height = (hDp * d).toInt() }
+            view.textSize = if (compactHeight) 14f else 15.5f
         }
         return YearViewHolder(view)
     }
@@ -152,6 +156,7 @@ class VodYearRailAdapter(
 
 class VodChipAdapter(
     private val tvLargeMode: Boolean = false,
+    private val compactWidth: Boolean = false,
     private val onSelected: (Int, VodChipItem) -> Unit,
 ) : RecyclerView.Adapter<VodChipAdapter.ChipViewHolder>() {
 
@@ -178,9 +183,15 @@ class VodChipAdapter(
         val view = LayoutInflater.from(parent.context).inflate(R.layout.item_vod_chip, parent, false) as TextView
         if (tvLargeMode) {
             val d = parent.resources.displayMetrics.density
-            view.layoutParams = view.layoutParams.apply { height = (38f * d).toInt() }
-            view.textSize = 15f
-            view.setPadding((14f * d).toInt(), 0, (14f * d).toInt(), 0)
+            val hDp = if (compactWidth) 32f else 38f
+            val pDp = if (compactWidth) 9f else 14f
+            val marginEndDp = if (compactWidth) 4f else 6f
+            view.layoutParams = (view.layoutParams as ViewGroup.MarginLayoutParams).apply {
+                height = (hDp * d).toInt()
+                marginEnd = (marginEndDp * d).toInt()
+            }
+            view.textSize = if (compactWidth) 12.5f else 15f
+            view.setPadding((pDp * d).toInt(), 0, (pDp * d).toInt(), 0)
         }
         return ChipViewHolder(view)
     }
@@ -213,6 +224,7 @@ class VodChipAdapter(
 class VodPosterAdapter(
     private val imageLoader: VodImageLoader,
     private val tvLargeMode: Boolean = false,
+    private val onLongClick: ((VodItem, Int) -> Boolean)? = null,
     private val onClick: (VodItem, Int) -> Unit,
 ) : RecyclerView.Adapter<VodPosterAdapter.PosterViewHolder>() {
 
@@ -230,9 +242,13 @@ class VodPosterAdapter(
     var submitted: List<VodItem> = emptyList()
         private set
 
-    fun submit(list: List<VodItem>) {
+    fun submit(list: List<VodItem>, onCommitted: (() -> Unit)? = null) {
         submitted = list
-        differ.submitList(list)
+        if (onCommitted != null) {
+            differ.submitList(list) { onCommitted() }
+        } else {
+            differ.submitList(list)
+        }
     }
 
     fun currentCount(): Int = submitted.size
@@ -258,6 +274,16 @@ class VodPosterAdapter(
             val pos = holder.bindingAdapterPosition
             if (pos != RecyclerView.NO_POSITION && pos < differ.currentList.size) {
                 onClick(differ.currentList[pos], pos)
+            }
+        }
+        if (onLongClick != null) {
+            holder.itemView.setOnLongClickListener {
+                val pos = holder.bindingAdapterPosition
+                if (pos != RecyclerView.NO_POSITION && pos < differ.currentList.size) {
+                    onLongClick.invoke(differ.currentList[pos], pos)
+                } else {
+                    false
+                }
             }
         }
         return holder

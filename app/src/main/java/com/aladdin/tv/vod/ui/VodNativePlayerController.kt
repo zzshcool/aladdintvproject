@@ -276,13 +276,17 @@ class VodNativePlayerController(
         player?.playbackParameters = PlaybackParameters(playbackRate)
     }
 
-    fun toggleFillScreen(): Boolean {
-        isFillScreen = !isFillScreen
+    fun setFillScreen(fill: Boolean) {
+        isFillScreen = fill
         playerView?.resizeMode = if (isFillScreen) {
             AspectRatioFrameLayout.RESIZE_MODE_ZOOM
         } else {
             AspectRatioFrameLayout.RESIZE_MODE_FIT
         }
+    }
+
+    fun toggleFillScreen(): Boolean {
+        setFillScreen(!isFillScreen)
         return isFillScreen
     }
 

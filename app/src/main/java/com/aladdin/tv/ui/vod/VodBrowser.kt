@@ -240,6 +240,9 @@ class VodBrowser : AppCompatActivity() {
 
         httpClient = VodHttpClient(cacheDir)
         repository = VodRepository(this, httpClient)
+        selectedCategory = repository.getLastCategory()
+        selectedSection = selectedCategory.section
+        speedIndex = repository.getPlaybackSpeedIndex(SPEED_STEPS.lastIndex)
 
         isLargeTvDisplay = detectHardwareTvOrLargeScreen()
         isTvUi = resolveIsTvUi(repository.getUiMode())
@@ -348,6 +351,7 @@ class VodBrowser : AppCompatActivity() {
                 }
             },
         )
+        nativePlayerController.setFillScreen(repository.getFillScreen())
         updateController = VodUpdateController(this, showManagedDialog = ::showManagedDialog) { remote ->
             renderUpdateButtonState(remote)
         }
@@ -529,20 +533,29 @@ class VodBrowser : AppCompatActivity() {
             binding.btnSearchOpen.visibility = View.GONE
             binding.btnYearFilter.visibility = View.GONE
 
-            val railWidthDp = if (isLargeTvDisplay) 144f else 124f
+            val compactHeight = resources.configuration.screenHeightDp < 600
+            val compactWidth = resources.configuration.screenWidthDp < 1050
+            val railWidthDp = when {
+                isLargeTvDisplay && compactWidth -> 136f
+                isLargeTvDisplay -> 144f
+                else -> 124f
+            }
             binding.navRail.layoutParams = binding.navRail.layoutParams.apply {
                 width = (railWidthDp * d).toInt()
             }
             if (isLargeTvDisplay) {
-                // 客廳 55 吋大螢幕：放大左欄與主標題字體，隱藏冗餘副標騰出下方年份顯示高度
-                binding.tvAppTitle.textSize = 18f
+                // 客廳大螢幕：放大左欄與主標題字體，隱藏冗餘副標並依實際可用高度微調間距
+                binding.tvAppTitle.textSize = if (compactHeight) 16.5f else 18f
                 binding.tvAppSubtitle.visibility = View.GONE
-                val hPad = (18f * d).toInt()
-                val vPad = (12f * d).toInt()
+                val railVPad = ((if (compactHeight) 5f else 10f) * d).toInt()
+                val railHPad = ((if (compactWidth) 6f else 8f) * d).toInt()
+                binding.navRail.setPadding(railHPad, railVPad, railHPad, railVPad)
+                val hPad = ((if (compactWidth) 10f else 18f) * d).toInt()
+                val vPad = ((if (compactHeight) 6f else 12f) * d).toInt()
                 binding.browseContentPane.setPadding(hPad, vPad, hPad, vPad)
                 binding.detailContainer.setPadding(hPad, vPad, hPad, vPad)
-                binding.tvBrowseHeading.textSize = 21f
-                binding.tvBrowseStatus.textSize = 14f
+                binding.tvBrowseHeading.textSize = if (compactHeight) 18f else 21f
+                binding.tvBrowseStatus.textSize = if (compactHeight) 12.5f else 14f
             } else {
                 binding.tvAppSubtitle.visibility = View.VISIBLE
                 binding.tvBrowseHeading.textSize = 16f
@@ -570,9 +583,10 @@ class VodBrowser : AppCompatActivity() {
         }
         if (!isTvUi) {
             binding.tvPhoneBrand.visibility = View.GONE
-            binding.tvBrowseStatus.maxWidth = ((if (isPortrait) 80 else 160) * d).toInt()
-            listOf(binding.btnSettings, binding.btnRefresh, binding.btnSearchOpen, binding.btnSearchClear,
-                binding.btnClearHistory, binding.btnYearFilter).forEach { button ->
+            binding.tvBrowseStatus.visibility = if (isPortrait) View.GONE else View.VISIBLE
+            binding.tvBrowseStatus.maxWidth = (160 * d).toInt()
+            listOf(binding.btnSettings, binding.btnRefresh, binding.btnCatalogSort, binding.btnSearchOpen,
+                binding.btnSearchClear, binding.btnClearHistory, binding.btnYearFilter).forEach { button ->
                 button.layoutParams = button.layoutParams.apply { height = (44 * d).toInt() }
                 button.setPadding((6 * d).toInt(), 0, (6 * d).toInt(), 0)
                 button.maxLines = 1
@@ -752,6 +766,8 @@ class VodBrowser : AppCompatActivity() {
 
     private fun setupBrowseUi() {
         val tvLarge = isTvUi && isLargeTvDisplay
+        val compactTvHeight = isTvUi && resources.configuration.screenHeightDp < 600
+        val compactTvWidth = isTvUi && resources.configuration.screenWidthDp < 1050
 
         // TV 模式左側主導覽（搜尋 / 戲劇 / 綜藝 / 動畫 / 我的收藏 / 最近觀看）
         val navItems = buildList {
@@ -760,7 +776,7 @@ class VodBrowser : AppCompatActivity() {
             add(VodChipItem(NAV_FAVORITES_ID, getString(R.string.vod_favorites)))
             add(VodChipItem(NAV_HISTORY_ID, getString(R.string.vod_history)))
         }
-        navRailAdapter = VodNavRailAdapter(tvLargeMode = tvLarge) { pos, item ->
+        navRailAdapter = VodNavRailAdapter(tvLargeMode = tvLarge, compactHeight = compactTvHeight) { pos, item ->
             if (item.id == NAV_SEARCH_ID) {
                 showSearchDialog()
                 return@VodNavRailAdapter
@@ -772,7 +788,7 @@ class VodBrowser : AppCompatActivity() {
         binding.rvNavRail.adapter = navRailAdapter
         navRailAdapter.submit(navItems, activeIndex = 1 + VodMainSection.entries.indexOf(selectedSection))
 
-        yearRailAdapter = VodYearRailAdapter(tvLargeMode = tvLarge) { _, item ->
+        yearRailAdapter = VodYearRailAdapter(tvLargeMode = tvLarge, compactHeight = compactTvHeight) { _, item ->
             if (item.id == VodRules.EARLIER) showEarlierYears()
             else applyYearSelection(item.id.takeUnless { it == "all" })
         }
@@ -783,10 +799,11 @@ class VodBrowser : AppCompatActivity() {
         // 手機模式底部 5 鍵導覽
         setupPhoneBottomNav()
 
-        subCategoryAdapter = VodChipAdapter(tvLargeMode = tvLarge) { index, _ ->
+        subCategoryAdapter = VodChipAdapter(tvLargeMode = tvLarge, compactWidth = compactTvWidth) { index, _ ->
             val cat = activeSubCategories.getOrNull(index) ?: return@VodChipAdapter
             if (cat == selectedCategory && browseMode == BrowseMode.CATEGORY) return@VodChipAdapter
             selectedCategory = cat
+            repository.setLastCategory(cat)
             browseMode = BrowseMode.CATEGORY
             refreshSiteFilterChips()
             loadCategoryCatalog(forceRefresh = false)
@@ -794,7 +811,7 @@ class VodBrowser : AppCompatActivity() {
         binding.rvSubCategories.layoutManager = LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
         binding.rvSubCategories.adapter = subCategoryAdapter
 
-        siteAdapter = VodChipAdapter(tvLargeMode = tvLarge) { index, _ ->
+        siteAdapter = VodChipAdapter(tvLargeMode = tvLarge, compactWidth = compactTvWidth) { index, _ ->
             selectedSiteFilter = if (index == 0) null else activeSiteOptions.getOrNull(index - 1)
             when (browseMode) {
                 BrowseMode.CATEGORY -> loadCategoryCatalog(forceRefresh = false)
@@ -810,7 +827,11 @@ class VodBrowser : AppCompatActivity() {
         renderYearFilterButton()
         refreshSiteFilterChips()
 
-        catalogAdapter = VodPosterAdapter(imageLoader, tvLargeMode = tvLarge) { item, pos ->
+        catalogAdapter = VodPosterAdapter(
+            imageLoader = imageLoader,
+            tvLargeMode = tvLarge,
+            onLongClick = { item, pos -> handleCatalogCardLongClick(item, pos) },
+        ) { item, pos ->
             returnToResume = false
             returnCardUrl = item.detailUrl
             lastFocusedCatalogPos = pos.coerceAtLeast(0)
@@ -868,6 +889,12 @@ class VodBrowser : AppCompatActivity() {
         binding.btnLoadMore.isFocusable = !isTvUi
         binding.btnLoadMore.isFocusableInTouchMode = !isTvUi
         binding.rvCatalog.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                if (newState == RecyclerView.SCROLL_STATE_DRAGGING) {
+                    catalog.releasePinTop()
+                }
+            }
+
             override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
                 val total = catalogAdapter.itemCount
                 val lastVisible = catalogLayoutManager.findLastVisibleItemPosition()
@@ -880,10 +907,10 @@ class VodBrowser : AppCompatActivity() {
             }
         })
 
-        // TV 模式啟動將初始焦點放在「戲劇」（索引 1），避免誤觸搜尋或跑偏
+        // TV 模式啟動將初始焦點放在目前分類，避免誤觸搜尋或跑偏
         if (isTvUi) {
             binding.rvNavRail.post {
-                binding.rvNavRail.findViewHolderForAdapterPosition(1)?.itemView?.requestFocus()
+                focusSelectedNavItem()
             }
         }
 
@@ -969,6 +996,7 @@ class VodBrowser : AppCompatActivity() {
                 if (selectedCategory.section != section) {
                     selectedCategory = sectionCats.first()
                 }
+                repository.setLastCategory(selectedCategory)
                 browseMode = BrowseMode.CATEGORY
                 syncPrimaryNavSelection()
                 refreshSubCategoryChips()
@@ -1037,8 +1065,12 @@ class VodBrowser : AppCompatActivity() {
 
     private fun refreshCatalogActions() {
         val category = browseMode == BrowseMode.CATEGORY
-        binding.catalogActions.visibility = if (category) View.VISIBLE else View.GONE
-        if (!category) return
+        binding.btnCatalogSort.visibility = if (category) View.VISIBLE else View.GONE
+        if (!category) {
+            binding.catalogActions.visibility = View.GONE
+            binding.btnResume.visibility = View.GONE
+            return
+        }
         binding.btnCatalogSort.text = getString(R.string.tv_sort, repository.sortMode.label)
         binding.btnCatalogSort.setOnClickListener { settingsController.showSortDialog() }
         val enabled = repository.enabledSites()
@@ -1046,10 +1078,12 @@ class VodBrowser : AppCompatActivity() {
             it.positionSec >= 15 && VodSite.fromId(it.siteId) in enabled &&
                 (selectedSiteFilter == null || it.siteId == selectedSiteFilter?.id)
         }
-        binding.btnResume.visibility = if (latest == null) View.GONE else View.VISIBLE
-        val height = ((if (isTvUi) 36 else 48) * resources.displayMetrics.density).toInt()
-        listOf(binding.btnResume, binding.btnCatalogSort).forEach { view ->
-            if (view.layoutParams.height != height) view.layoutParams = view.layoutParams.apply { this.height = height }
+        val hasResume = latest != null
+        binding.catalogActions.visibility = if (hasResume) View.VISIBLE else View.GONE
+        binding.btnResume.visibility = if (hasResume) View.VISIBLE else View.GONE
+        val resumeHeight = ((if (isTvUi) 36 else 44) * resources.displayMetrics.density).toInt()
+        if (binding.btnResume.layoutParams.height != resumeHeight) {
+            binding.btnResume.layoutParams = binding.btnResume.layoutParams.apply { this.height = resumeHeight }
         }
         if (latest == null) {
             binding.btnResume.setOnClickListener(null)
@@ -1313,6 +1347,53 @@ class VodBrowser : AppCompatActivity() {
         binding.tvBrowseStatus.text = getString(R.string.tv_count, items.size)
     }
 
+
+    private fun handleCatalogCardLongClick(item: VodItem, pos: Int): Boolean {
+        return when (browseMode) {
+            BrowseMode.FAVORITES -> {
+                showManagedDialog(
+                    AlertDialog.Builder(this)
+                        .setTitle(item.title)
+                        .setMessage("要從我的收藏移除這部作品？")
+                        .setPositiveButton("移除") { _, _ ->
+                            if (repository.removeFavorite(item.detailUrl)) {
+                                showFavorites()
+                                if (isTvUi && catalogAdapter.currentCount() > 0) {
+                                    focusCatalogPosition(pos.coerceAtMost(catalogAdapter.currentCount() - 1))
+                                }
+                                Toast.makeText(this, "已從收藏移除", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        .setNegativeButton(R.string.vod_close, null)
+                        .create()
+                )
+                true
+            }
+
+            BrowseMode.HISTORY -> {
+                showManagedDialog(
+                    AlertDialog.Builder(this)
+                        .setTitle(item.title)
+                        .setMessage("要從最近觀看移除這筆紀錄？")
+                        .setPositiveButton("移除") { _, _ ->
+                            if (repository.removeWatchHistory(item.detailUrl)) {
+                                refreshCatalogActions()
+                                showWatchHistory()
+                                if (isTvUi && catalogAdapter.currentCount() > 0) {
+                                    focusCatalogPosition(pos.coerceAtMost(catalogAdapter.currentCount() - 1))
+                                }
+                                Toast.makeText(this, "已移除觀看紀錄", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        .setNegativeButton(R.string.vod_close, null)
+                        .create()
+                )
+                true
+            }
+
+            else -> false
+        }
+    }
 
     private fun showBrowseMessage(message: String, showRetry: Boolean) {
         binding.browseStateOverlay.visibility = View.VISIBLE
@@ -1686,7 +1767,7 @@ class VodBrowser : AppCompatActivity() {
 
         detailSourceAdapter.submit(
             detail.sourceLines.mapIndexed { idx, line ->
-                VodChipItem("line_$idx", "${line.name} (${line.episodes.size})")
+                VodChipItem("line_$idx", "${line.name} (${VodRules.countUniqueEpisodes(line.episodes)})")
             },
             activeIndex = selectedDetailLineIndex,
         )
@@ -1876,6 +1957,7 @@ class VodBrowser : AppCompatActivity() {
         }
         binding.btnPlayerSpeed.setOnClickListener {
             speedIndex = (speedIndex + 1) % SPEED_STEPS.size
+            repository.setPlaybackSpeedIndex(speedIndex)
             val nextRate = SPEED_STEPS[speedIndex]
             playerController.setPlaybackRate(nextRate)
             nativePlayerController.setPlaybackRate(nextRate)
@@ -1885,6 +1967,7 @@ class VodBrowser : AppCompatActivity() {
         }
         binding.btnPlayerAspect.setOnClickListener {
             val fill = nativePlayerController.toggleFillScreen()
+            repository.setFillScreen(fill)
             updateAspectButtonLabel()
             showPlayerStatusPill(
                 if (fill) "畫面比例：滿版" else "畫面比例：原比例",
@@ -2845,6 +2928,20 @@ class VodBrowser : AppCompatActivity() {
                     refreshSiteFilterChips()
                     loadCategoryCatalog(forceRefresh = false)
                 } else {
+                    val grid = binding.rvCatalog.layoutManager as? GridLayoutManager
+                    val firstVis = grid?.findFirstVisibleItemPosition() ?: 0
+                    val inCatalog = binding.rvCatalog.hasFocus()
+                    if (firstVis > 0) {
+                        grid?.scrollToPositionWithOffset(0, 0)
+                        if (isTvUi) {
+                            binding.rvCatalog.post { focusCatalogPosition(0) }
+                        }
+                        return
+                    }
+                    if (isTvUi && inCatalog) {
+                        focusSelectedNavItem()
+                        return
+                    }
                     val now = System.currentTimeMillis()
                     if (now - lastBackExitMs < 2200L) {
                         finish()
@@ -2852,9 +2949,7 @@ class VodBrowser : AppCompatActivity() {
                         lastBackExitMs = now
                         Toast.makeText(this, R.string.vod_press_back_again_exit, Toast.LENGTH_SHORT).show()
                         if (isTvUi) {
-                            binding.rvNavRail.findViewHolderForAdapterPosition(
-                                1 + VodMainSection.entries.indexOf(selectedSection)
-                            )?.itemView?.requestFocus()
+                            focusSelectedNavItem()
                         }
                     }
                 }
@@ -2875,6 +2970,17 @@ class VodBrowser : AppCompatActivity() {
             }
         }
         if (event.action == KeyEvent.ACTION_DOWN) {
+            if (screenMode == ScreenMode.BROWSE && isTvUi && currentFocus == null &&
+                (event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||
+                    event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
+                    event.keyCode == KeyEvent.KEYCODE_DPAD_UP ||
+                    event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN ||
+                    event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                    event.keyCode == KeyEvent.KEYCODE_ENTER)
+            ) {
+                focusSelectedNavItem()
+                return true
+            }
             if (screenMode == ScreenMode.BROWSE && isTvUi && handleBrowseDpadKey(event.keyCode)) {
                 return true
             }
@@ -3003,15 +3109,27 @@ class VodBrowser : AppCompatActivity() {
         return false
     }
 
+    private fun selectedNavPosition(): Int = when (browseMode) {
+        BrowseMode.FAVORITES -> 1 + VodMainSection.entries.size
+        BrowseMode.HISTORY -> 2 + VodMainSection.entries.size
+        else -> 1 + VodMainSection.entries.indexOf(selectedSection)
+    }
+
+    private fun focusSelectedNavItem() {
+        val navIdx = selectedNavPosition()
+        val item = binding.rvNavRail.findViewHolderForAdapterPosition(navIdx)?.itemView
+            ?: binding.rvNavRail.findViewHolderForAdapterPosition(1)?.itemView
+        item?.requestFocus()
+    }
+
     private fun handleBrowseDpadKey(keyCode: Int): Boolean {
         val focused = currentFocus ?: return false
         if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN &&
-            (focused === binding.btnResume || focused === binding.btnCatalogSort) && catalogAdapter.itemCount > 0
+            focused === binding.btnResume && catalogAdapter.itemCount > 0
         ) {
             val grid = binding.rvCatalog.layoutManager as GridLayoutManager
             val first = grid.findFirstVisibleItemPosition().coerceAtLeast(0)
-            val column = if (focused === binding.btnCatalogSort) grid.spanCount - 1 else 0
-            focusCatalogPosition((first + column).coerceAtMost(catalogAdapter.itemCount - 1))
+            focusCatalogPosition(first.coerceAtMost(catalogAdapter.itemCount - 1))
             return true
         }
         when (keyCode) {
@@ -3037,12 +3155,7 @@ class VodBrowser : AppCompatActivity() {
                 if (itemView != null) {
                     val pos = binding.rvCatalog.getChildAdapterPosition(itemView)
                     if (pos >= 0 && catalogColumns > 0 && pos % catalogColumns == 0) {
-                        val navIdx = when (browseMode) {
-                            BrowseMode.FAVORITES -> 1 + VodMainSection.entries.size
-                            BrowseMode.HISTORY -> 2 + VodMainSection.entries.size
-                            else -> 1 + VodMainSection.entries.indexOf(selectedSection)
-                        }
-                        val navItem = binding.rvNavRail.findViewHolderForAdapterPosition(navIdx)?.itemView
+                        val navItem = binding.rvNavRail.findViewHolderForAdapterPosition(selectedNavPosition())?.itemView
                             ?: binding.rvNavRail.findViewHolderForAdapterPosition(1)?.itemView
                         if (navItem != null) {
                             navItem.requestFocus()
@@ -3204,6 +3317,7 @@ class VodBrowser : AppCompatActivity() {
     private fun focusCatalogPosition(targetPos: Int) {
         val total = catalogAdapter.itemCount
         if (targetPos !in 0 until total) return
+        catalog.releasePinTop()
         lastFocusedCatalogPos = targetPos
         val existing = binding.rvCatalog.findViewHolderForAdapterPosition(targetPos)?.itemView
         if (existing != null) {

@@ -46,9 +46,14 @@ internal class CatalogLoader(
     private var loadMoreJob: Job? = null
     private var nextPageUrls: List<Pair<VodSite, String>> = emptyList()
     private var filter: CatalogFilter? = null
+    private var pinTopPending = false
     val loading get() = catalogJob?.isActive == true
     val isLoadingMore get() = loadMoreJob?.isActive == true
     val hasMore get() = nextPageUrls.isNotEmpty()
+
+    fun releasePinTop() {
+        pinTopPending = false
+    }
 
     fun cancel() {
         catalogJob?.cancel()
@@ -57,15 +62,19 @@ internal class CatalogLoader(
         loadMoreJob = null
         filter = null
         nextPageUrls = emptyList()
+        pinTopPending = false
     }
 
     private fun begin(request: CatalogFilter) {
         cancel()
         filter = request
+        pinTopPending = true
         binding.btnLoadMore.setText(R.string.vod_load_more)
         binding.btnClearHistory.visibility = View.GONE
         binding.btnLoadMore.visibility = View.GONE
-        binding.rvCatalog.scrollToPosition(0)
+        (binding.rvCatalog.layoutManager as? androidx.recyclerview.widget.GridLayoutManager)
+            ?.scrollToPositionWithOffset(0, 0)
+            ?: binding.rvCatalog.scrollToPosition(0)
     }
 
     private suspend fun submitCatalog(request: CatalogFilter, cards: List<VodItem>, previous: List<VodItem>? = null) {
@@ -87,7 +96,13 @@ internal class CatalogLoader(
         }
         currentCoroutineContext().ensureActive()
         request.requireCurrent(filter)
-        catalogAdapter.submit(ready)
+        val shouldPinTop = previous == null && pinTopPending
+        catalogAdapter.submit(ready) {
+            if (shouldPinTop && pinTopPending && filter === request) {
+                (binding.rvCatalog.layoutManager as? androidx.recyclerview.widget.GridLayoutManager)
+                    ?.scrollToPositionWithOffset(0, 0)
+            }
+        }
     }
 
     fun search(trimmed: String, request: CatalogFilter) {

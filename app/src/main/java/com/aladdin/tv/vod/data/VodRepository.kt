@@ -657,6 +657,17 @@ class VodRepository(
         if (prefs.contains("new_" + url)) prefs.edit().remove("new_" + url).apply()
     }
 
+    fun removeFavorite(detailUrl: String): Boolean = synchronized(userDataLock) {
+        val current = getFavorites().toMutableList()
+        val removed = current.removeAll { it.detailUrl == detailUrl }
+        if (removed) {
+            prefs.edit().remove("new_" + detailUrl).remove("remark_" + detailUrl)
+                .remove("latest_" + detailUrl).apply()
+            saveFavoritesLocked(current)
+        }
+        removed
+    }
+
     fun isFavorite(detailUrl: String): Boolean =
         getFavorites().any { it.detailUrl == detailUrl }
 
@@ -806,6 +817,13 @@ class VodRepository(
             )
         }
         prefs.edit().putString(historyKey, array.toString()).apply()
+    }
+
+    fun removeWatchHistory(detailUrl: String): Boolean = synchronized(userDataLock) {
+        val current = getWatchHistory().toMutableList()
+        val removed = current.removeAll { it.detailUrl == detailUrl }
+        if (removed) saveWatchHistoryListLocked(current)
+        removed
     }
 
     fun clearWatchHistory() = synchronized(userDataLock) {
@@ -1004,6 +1022,28 @@ class VodRepository(
 
     fun setThemeMode(mode: VodThemeMode) {
         prefs.edit().putString(themeModeKey, mode.id).apply()
+    }
+
+    fun getPlaybackSpeedIndex(maxIndex: Int): Int =
+        prefs.getInt("playback_speed_idx_v1", 0).coerceIn(0, maxIndex.coerceAtLeast(0))
+
+    fun setPlaybackSpeedIndex(index: Int) {
+        prefs.edit().putInt("playback_speed_idx_v1", index.coerceAtLeast(0)).apply()
+    }
+
+    fun getFillScreen(): Boolean = prefs.getBoolean("fill_screen_v1", false)
+
+    fun setFillScreen(fill: Boolean) {
+        prefs.edit().putBoolean("fill_screen_v1", fill).apply()
+    }
+
+    fun getLastCategory(): VodCategory {
+        val id = prefs.getString("last_category_v1", null)
+        return VodCategory.entries.firstOrNull { it.id == id } ?: VodCategory.TW_DRAMA
+    }
+
+    fun setLastCategory(category: VodCategory) {
+        prefs.edit().putString("last_category_v1", category.id).apply()
     }
 
     // ==================== 內部工具：漸進式併發抓取與智慧同名聚合 ====================

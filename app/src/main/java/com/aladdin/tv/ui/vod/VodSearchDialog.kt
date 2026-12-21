@@ -28,6 +28,7 @@ internal fun AppCompatActivity.createVodSearchDialog(
 
     if (history.isNotEmpty()) {
         dialogBinding.searchHistorySection.visibility = View.VISIBLE
+        dialogBinding.etDialogSearch.nextFocusDownId = R.id.rvDialogSearchHistory
         val historyAdapter = VodChipAdapter { _, item ->
             dialogRef?.dismiss()
             runSearch(item.label)
@@ -73,9 +74,23 @@ internal fun AppCompatActivity.createVodSearchDialog(
         }
     }
     dialog.setOnShowListener {
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(
-            ContextCompat.getColor(this, R.color.vod_accent)
-        )
+        val d = resources.displayMetrics.density
+        val padH = (14 * d).toInt()
+        val gap = (6 * d).toInt()
+        listOf(AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL).forEach { which ->
+            dialog.getButton(which)?.apply {
+                setBackgroundResource(R.drawable.bg_vod_chip)
+                setPadding(padH, 0, padH, 0)
+                (layoutParams as? android.view.ViewGroup.MarginLayoutParams)?.marginStart = gap
+                setTextColor(
+                    ContextCompat.getColor(
+                        this@createVodSearchDialog,
+                        if (which == AlertDialog.BUTTON_POSITIVE) R.color.vod_accent else R.color.vod_text_chip,
+                    )
+                )
+            }
+        }
+        dialogBinding.etDialogSearch.post { dialogBinding.etDialogSearch.requestFocus() }
     }
     return dialog
 }

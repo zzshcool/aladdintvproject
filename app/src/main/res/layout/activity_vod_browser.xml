@@ -45,6 +45,8 @@
 
                     <TextView android:id="@+id/btnSearchOpen" android:layout_width="wrap_content" android:layout_height="30dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="10dp" android:text="@string/vod_search_btn" android:textColor="@color/vod_accent" android:textSize="12sp" android:textStyle="bold" />
 
+                    <TextView android:id="@+id/btnCatalogSort" android:layout_width="wrap_content" android:layout_height="30dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="10dp" android:textColor="@color/vod_accent" android:textSize="12sp" android:textStyle="bold" android:visibility="gone" />
+
                     <TextView android:id="@+id/btnRefresh" android:layout_width="wrap_content" android:layout_height="30dp" android:background="@drawable/bg_vod_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="10dp" android:text="@string/vod_refresh" android:textColor="@color/vod_text_chip" android:textSize="12sp" />
 
                     <TextView android:id="@+id/btnSettings" android:layout_width="wrap_content" android:layout_height="30dp" android:layout_marginStart="6dp" android:background="@drawable/bg_vod_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="12dp" android:text="@string/vod_settings_btn" android:textColor="@color/vod_text_chip" android:textSize="12sp" android:textStyle="bold" />
@@ -71,34 +73,22 @@
                     android:layout_height="wrap_content"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
-                    android:paddingBottom="4dp">
+                    android:paddingBottom="4dp"
+                    android:visibility="gone">
                     <TextView
                         android:id="@+id/btnResume"
-                        android:layout_width="0dp"
-                        android:layout_weight="1"
-                        android:layout_height="48dp"
-                        android:layout_marginEnd="8dp"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
                         android:paddingHorizontal="12dp"
                         android:gravity="center_vertical"
                         android:background="@drawable/bg_vod_chip"
                         android:textColor="@color/vod_text_primary"
-                        android:textSize="14sp"
+                        android:textSize="13sp"
                         android:focusable="true"
                         android:clickable="true"
                         android:singleLine="true"
                         android:ellipsize="middle"
                         android:visibility="gone" />
-                    <TextView
-                        android:id="@+id/btnCatalogSort"
-                        android:layout_width="wrap_content"
-                        android:layout_height="48dp"
-                        android:paddingHorizontal="12dp"
-                        android:gravity="center"
-                        android:background="@drawable/bg_vod_chip"
-                        android:textColor="@color/vod_accent"
-                        android:textSize="14sp"
-                        android:focusable="true"
-                        android:clickable="true" />
                 </LinearLayout>
 
                 <!-- 主海報網格與狀態層 -->

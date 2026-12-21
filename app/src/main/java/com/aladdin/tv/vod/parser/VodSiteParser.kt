@@ -745,13 +745,14 @@ object VodSiteParser {
             ?.let { resolveUrl(base, it) }
             ?: fallbackItem.posterUrl
 
-        val synopsis = cleanText(
+        val rawSynopsis = cleanText(
             Regex("""<div\b[^>]*class="[^"]*\bdetails-content-all\b[^"]*"[^>]*>([\s\S]*?)</div>""", RegexOption.IGNORE_CASE)
                 .find(html)?.groupValues?.get(1)
                 ?: Regex("""<meta\s+name="description"\s+content="([^"]+)"""", RegexOption.IGNORE_CASE)
                     .find(html)?.groupValues?.get(1)
                 ?: ""
         )
+        val synopsis = rawSynopsis.replace(Regex("""^[^|｜:：\-–—]{1,40}(?:免費)?線上看\s*[|｜:：\-–—]\s*"""), "").trim()
 
         val tabNames = Regex("""<div\s+class="details-play-title">[\s\S]*?</div>""", RegexOption.IGNORE_CASE)
             .find(html)?.value?.let { sec ->

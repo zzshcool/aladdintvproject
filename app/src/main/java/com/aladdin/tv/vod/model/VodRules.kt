@@ -93,8 +93,28 @@ object VodRules {
             if (ranked.map { it.second }.distinct().size == byKey.size) {
                 return ranked.maxBy { it.second }.first
             }
+            val firstTitle = byKey[0].title
+            if (byKey.map { it.title }.distinct().size == byKey.size &&
+                byKey.drop(1).all { sameEpisodeVariant(firstTitle, it.title) }
+            ) {
+                return byKey.maxWith(compareBy<VodEpisode> { qualityRank(it.title) }.thenBy { if (it.title.endsWith("集")) 1 else 0 })
+            }
         }
         return null
+    }
+
+    internal fun countUniqueEpisodes(episodes: List<VodEpisode>): Int {
+        val seenKeys = LinkedHashMap<String, String>()
+        var count = 0
+        for (ep in episodes) {
+            if (ep.playUrl.isBlank()) continue
+            val key = episodeKey(ep.title).ifBlank { ep.playUrl }
+            val existingTitle = seenKeys[key]
+            if (existingTitle != null && sameEpisodeVariant(existingTitle, ep.title)) continue
+            seenKeys.putIfAbsent(key, ep.title)
+            count++
+        }
+        return count
     }
 
     fun alternates(url: String, group: List<VodItem>, saved: List<VodItem> = emptyList()) =
@@ -168,6 +188,22 @@ object VodRules {
         val right = episodeOrder(b.title) ?: return false
         return !left.dated && !right.dated && left.season == right.season &&
             kotlin.math.abs(right.index - left.index) > 1
+    }
+
+    private val episodeClassifier = Regex("""第|ep|集|期|話|话""", RegexOption.IGNORE_CASE)
+
+    /**
+     * 判斷同一線路內兩筆相同 episodeKey 的標題是否為同一集的不同寫法
+     * （例如「第10集」與「第10期」、或不同畫質標籤「第10集 1080P」與「第10集 720P」）。
+     */
+    internal fun sameEpisodeVariant(first: String, second: String): Boolean {
+        if (isExtra(first) != isExtra(second)) return false
+        val orderA = episodeOrder(first) ?: return false
+        val orderB = episodeOrder(second) ?: return false
+        if (orderA != orderB) return false
+        val normA = episodeClassifier.replace(cleanEpisode(first), "")
+        val normB = episodeClassifier.replace(cleanEpisode(second), "")
+        return normA == normB
     }
 
     fun episodeKey(title: String): String {

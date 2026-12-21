@@ -20,16 +20,30 @@ internal class EpisodeCatalog(
             val lines = detail.sourceLines
             val indices = lines.indices.sortedBy { if (detail === primary && it == preferred) 0 else 1 }
             for (idx in indices) {
-                val lineKeys = hashSetOf<String>()
+                val lineEntries = LinkedHashMap<String, Int>()
                 for (ep in lines[idx].episodes) {
                     if (ep.playUrl.isBlank()) continue
                     val key = VodRules.episodeKey(ep.title).ifBlank { ep.playUrl }
-                    // Do not collapse ambiguous, identically titled entries on the same line.
                     if (key in seen || !urls.add(ep.playUrl)) continue
-                    lineKeys.add(key)
+                    val existingRowIdx = lineEntries[key]
+                    if (existingRowIdx != null &&
+                        VodRules.sameEpisodeVariant(rows[existingRowIdx].episode.title, ep.title)
+                    ) {
+                        // 同線路出現同一集的量詞別名（如 第10集／第10期）或畫質變體時擇優保留一筆
+                        val prevEp = rows[existingRowIdx].episode
+                        val newRank = VodRules.qualityRank(ep.title)
+                        val prevRank = VodRules.qualityRank(prevEp.title)
+                        val preferNew = newRank > prevRank ||
+                            (newRank == prevRank && prevEp.title.endsWith("期") && ep.title.endsWith("集"))
+                        if (preferNew) {
+                            rows[existingRowIdx] = Entry(detail, idx, ep)
+                        }
+                        continue
+                    }
+                    lineEntries.putIfAbsent(key, rows.size)
                     rows.add(Entry(detail, idx, ep))
                 }
-                seen.addAll(lineKeys)
+                seen.addAll(lineEntries.keys)
             }
         }
         // Sort within the same kind of slot. Movies and unnumbered specials retain their positions.
@@ -83,7 +97,12 @@ internal class EpisodeCatalog(
     fun fallback(title: String, tried: Set<String>): Entry? {
         if (VodRules.isExtra(title)) return null
         val singleFeature = VodRules.episodeOrder(title) == null &&
-            episodes.count { !VodRules.isExtra(it.title) } == 1
+            episodes.filter { !VodRules.isExtra(it.title) }.all { VodRules.episodeOrder(it.title) == null } &&
+            details.filter { it.detailUrl in tried }.ifEmpty { details }.any { detail ->
+                detail.sourceLines.any { line ->
+                    line.episodes.count { it.playUrl.isNotBlank() && !VodRules.isExtra(it.title) } == 1
+                }
+            }
         for (detail in details) {
             if (detail.detailUrl in tried) continue
             findInDetail(detail, title, singleFeature = singleFeature)?.let { return it }

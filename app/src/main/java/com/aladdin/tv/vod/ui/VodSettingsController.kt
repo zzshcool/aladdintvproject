@@ -92,10 +92,9 @@ class VodSettingsController(
             activity.getString(R.string.vod_settings_item_backup),
             activity.getString(R.string.vod_settings_item_clear_cache_sized, "計算中…"),
             activity.getString(R.string.vod_settings_item_clear_records),
-            "影片排序 · " + repository.sortMode.label,
             "瀏覽與搜尋來源 · " + repository.enabledSites().size + " 站",
         )
-        val adapter = ArrayAdapter(activity, android.R.layout.select_dialog_item, items)
+        val adapter = ArrayAdapter(activity, R.layout.item_vod_settings_row, items)
 
         val settingsDialog = AlertDialog.Builder(activity)
             .setTitle(R.string.vod_settings_title)
@@ -116,8 +115,7 @@ class VodSettingsController(
                         Toast.makeText(activity, R.string.vod_cache_cleared, Toast.LENGTH_SHORT).show()
                     }
 
-                    8 -> showSortDialog()
-                    9 -> {
+                    8 -> {
                         val enabled = repository.enabledSites()
                         val checked = BooleanArray(VodSite.entries.size) { VodSite.entries[it] in enabled }
                         showManagedDialog(AlertDialog.Builder(activity)
@@ -151,6 +149,24 @@ class VodSettingsController(
             }
             .setNegativeButton(R.string.vod_close, null)
             .create()
+
+        settingsDialog.setOnShowListener {
+            val d = activity.resources.displayMetrics.density
+            settingsDialog.listView?.let { lv ->
+                lv.dividerHeight = 0
+                lv.selector = ContextCompat.getDrawable(activity, R.drawable.bg_vod_nav_item)
+                lv.setPadding((8 * d).toInt(), (4 * d).toInt(), (8 * d).toInt(), (4 * d).toInt())
+                lv.post {
+                    lv.setSelection(0)
+                    lv.requestFocus()
+                }
+            }
+            settingsDialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.apply {
+                setBackgroundResource(R.drawable.bg_vod_chip)
+                setTextColor(ContextCompat.getColor(activity, R.color.vod_text_chip))
+                setPadding((14 * d).toInt(), 0, (14 * d).toInt(), 0)
+            }
+        }
 
         settingsDialog.setOnDismissListener {
             cacheSizeJob?.cancel()

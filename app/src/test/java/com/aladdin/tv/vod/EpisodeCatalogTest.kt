@@ -142,6 +142,18 @@ class EpisodeCatalogTest {
         assertEquals("/1/8", VodRules.adjacentEpisode(merged.episodes, displayed, 1)?.playUrl)
     }
 
+    @Test fun sameLineCollapsesEpisodeClassifierAliasesWithoutDroppingExtras() {
+        val line = named("gimy", "第10集", "第10期", "第11期", "第11集", "第11集預告")
+        val merged = catalog(line)
+        assertEquals(listOf("第10集", "第11集", "第11集預告"), merged.episodes.map { it.title })
+        assertEquals(3, VodRules.countUniqueEpisodes(line.episodes))
+        assertEquals("第11集", VodRules.adjacentEpisode(merged.episodes, merged.episodes[0], 1)?.title)
+        assertNull(VodRules.adjacentEpisode(merged.episodes, merged.episodes[1], 1))
+        val backup = show.copy(detailUrl = "/gimy", sourceLines = listOf(line))
+        val cross = EpisodeCatalog(show.copy(sourceLines = listOf(named("a", "EP10"))), 0, listOf(backup))
+        assertEquals("第10集", cross.fallback("EP10", setOf("/show"))?.episode?.title)
+    }
+
     @Test fun fallbackHandlesQualityVariantsAndSingleFeatureMovies() {
         val multiQuality = show.copy(
             detailUrl = "/multi",
