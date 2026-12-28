@@ -86,20 +86,33 @@ internal class VodCatalogMerger(private val itemScore: (VodItem) -> Int) {
         return if (combine) deduplicateAcrossSites(unique) else unique
     }
 
-    private class TitleKeyCache(initialCapacity: Int) {
-        private val cache = HashMap<Triple<VodSite, String, String>, String>(initialCapacity)
+    private class TitleMeta(
+        val key: String,
+        val markers: List<String>,
+        val digits: List<String>,
+    )
 
-        fun keyOf(item: VodItem): String {
+    private inner class TitleMetaCache(initialCapacity: Int) {
+        private val cache = HashMap<Triple<VodSite, String, String>, TitleMeta>(initialCapacity)
+
+        fun metaOf(item: VodItem): TitleMeta {
             val cacheKey = Triple(item.site, item.title, item.year)
-            val existing = cache[cacheKey]
-            if (existing != null) return existing
-            val computed = VodTitle.identify(item).key
-            cache[cacheKey] = computed
-            return computed
+            cache[cacheKey]?.let { return it }
+            val key = VodTitle.identify(item).key
+            return buildAndPut(cacheKey, key)
         }
 
-        fun put(item: VodItem, key: String) {
-            cache[Triple(item.site, item.title, item.year)] = key
+        fun put(item: VodItem, key: String): TitleMeta =
+            buildAndPut(Triple(item.site, item.title, item.year), key)
+
+        private fun buildAndPut(cacheKey: Triple<VodSite, String, String>, key: String): TitleMeta {
+            val meta = TitleMeta(
+                key = key,
+                markers = editionMarkers.findAll(key).map { it.value }.toList(),
+                digits = digitTokens.findAll(key).map { it.value }.toList(),
+            )
+            cache[cacheKey] = meta
+            return meta
         }
     }
 
@@ -111,8 +124,8 @@ internal class VodCatalogMerger(private val itemScore: (VodItem) -> Int) {
         val keyIndex = HashMap<String, String>()
         // 僅在無海報雜湊時作為嚴格後備索引：(year, country, episode) -> 既有正規化 key 清單
         val fuzzyIndex = HashMap<Triple<String, String, Int>, MutableList<String>>()
-        // 批內片名正規化鍵快取（含 site、title、year），避免不同年份誤共用辨識結果
-        val keyCache = TitleKeyCache(items.size * 2)
+        // 批內片名正規化鍵與特徵快取（含 site、title、year），避免比對迴圈重跑 Regex
+        val metaCache = TitleMetaCache(items.size * 2)
 
         fun registerAliases(bucketKey: String, primaryKey: String, aliasKeys: List<String>) {
             if (!keyIndex.containsKey(primaryKey)) keyIndex[primaryKey] = bucketKey
@@ -140,14 +153,18 @@ internal class VodCatalogMerger(private val itemScore: (VodItem) -> Int) {
             val item = if (year == original.year && region == original.regionTag) original
                 else original.copy(year = year, regionTag = region)
             val key = identity.key
-            keyCache.put(item, key)
+            val itemMeta = metaCache.put(item, key)
             if (key.isEmpty()) {
                 grouped[item.detailUrl] = mutableListOf(mutableListOf(item))
             } else {
-                val aliasKeys = item.aliases
-                    .map { VodTitle.aliasKey(it) }
-                    .filter { it.isNotEmpty() && it != key }
-                    .distinct()
+                val aliasKeys = buildList {
+                    for (alias in item.aliases) {
+                        val ak = VodTitle.aliasKey(alias)
+                        if (ak.isNotEmpty() && ak != key) add(ak)
+                    }
+                    val stripped = VodTitle.strippedSubtitleKey(item.title)
+                    if (stripped.isNotEmpty() && stripped != key) add(stripped)
+                }.distinct()
                 val buckets = grouped[key]
                 val targetGroup = buckets?.firstOrNull { canMerge(it, item) }
                 if (targetGroup != null) {
@@ -163,7 +180,7 @@ internal class VodCatalogMerger(private val itemScore: (VodItem) -> Int) {
                 } else null
                 if (aliasHitKey != null) {
                     val aliasGroup = grouped[aliasHitKey]?.firstOrNull { group ->
-                        canMerge(group, item) && group.any { aliasMarkersCompatible(it, item, keyCache.keyOf(it), key) }
+                        canMerge(group, item) && group.any { metaCache.metaOf(it).markers == itemMeta.markers }
                     }
                     if (aliasGroup != null) {
                         aliasGroup.add(item)
@@ -177,7 +194,7 @@ internal class VodCatalogMerger(private val itemScore: (VodItem) -> Int) {
                         ?.asSequence()
                         ?.mapNotNull { candidateKey -> grouped[candidateKey] }
                         ?.flatten()
-                        ?.firstOrNull { group -> group.any { fuzzyCompatible(it, item, keyCache.keyOf(it), key) } && canMerge(group, item) }
+                        ?.firstOrNull { group -> group.any { fuzzyCompatible(it, item, metaCache.metaOf(it), itemMeta) } && canMerge(group, item) }
                     if (matchedBucket != null) {
                         matchedBucket.add(item)
                         continue
@@ -263,14 +280,25 @@ internal class VodCatalogMerger(private val itemScore: (VodItem) -> Int) {
         return Triple(year, country, episode)
     }
 
-    private fun fuzzyCompatible(first: VodItem, second: VodItem, keyA: String, keyB: String): Boolean {
+    private fun sharedUniqueCharCount(a: String, b: String): Int {
+        var count = 0
+        for (i in a.indices) {
+            val ch = a[i]
+            // 僅計算 a 中首次出現且存在於 b 的字元，零 Set 配置
+            if (a.indexOf(ch) == i && b.indexOf(ch) >= 0) {
+                count++
+            }
+        }
+        return count
+    }
+
+    private fun fuzzyCompatible(first: VodItem, second: VodItem, metaA: TitleMeta, metaB: TitleMeta): Boolean {
         if (first.site == second.site) return false
+        val keyA = metaA.key
+        val keyB = metaB.key
         if (keyA.length < 5 || keyB.length < 5 || kotlin.math.abs(keyA.length - keyB.length) > 1) return false
-        if (editionMarkers.findAll(keyA).map { it.value }.toList() !=
-            editionMarkers.findAll(keyB).map { it.value }.toList()) return false
-        if (digitTokens.findAll(keyA).map { it.value }.toList() !=
-            digitTokens.findAll(keyB).map { it.value }.toList()) return false
-        val shared = keyA.toSet().intersect(keyB.toSet()).size
+        if (metaA.markers != metaB.markers || metaA.digits != metaB.digits) return false
+        val shared = sharedUniqueCharCount(keyA, keyB)
         if (shared < 4 || shared < minOf(keyA.length, keyB.length) - 1) return false
         return editDistanceWithin(keyA, keyB, 2)
     }
@@ -297,22 +325,18 @@ internal class VodCatalogMerger(private val itemScore: (VodItem) -> Int) {
         return prev[n] <= limit
     }
 
-    private fun aliasMarkersCompatible(first: VodItem, second: VodItem, keyA: String, keyB: String): Boolean {
-        return editionMarkers.findAll(keyA).map { it.value }.toList() ==
-            editionMarkers.findAll(keyB).map { it.value }.toList()
-    }
-
     private fun posterCompatible(
         first: VodItem,
         second: VodItem,
         distance: Int,
-        keyA: String,
-        keyB: String,
+        metaA: TitleMeta,
+        metaB: TitleMeta,
         thumbnailLookup: ((String) -> ByteArray?)? = null,
     ): Boolean {
+        val keyA = metaA.key
+        val keyB = metaB.key
         if (keyA.isBlank() || keyB.isBlank()) return false
-        if (editionMarkers.findAll(keyA).map { it.value }.toList() !=
-            editionMarkers.findAll(keyB).map { it.value }.toList()) return false
+        if (metaA.markers != metaB.markers) return false
         val left = listOf(first) + first.alternateSources
         val right = listOf(second) + second.alternateSources
         // A matching poster can corroborate two URLs from one site, never a remake or region conflict.
@@ -323,31 +347,57 @@ internal class VodCatalogMerger(private val itemScore: (VodItem) -> Int) {
                 else -> true
             }
         } }) return false
-        val episode = VodRules.progress(VodRules.cardRemark(first)) ?: return false
-        val otherEpisode = VodRules.progress(VodRules.cardRemark(second)) ?: return false
-        if (episode !in 1..9999 || otherEpisode !in 1..9999) return false
-        if (keyA == keyB) return kotlin.math.abs(episode - otherEpisode) <= 1
-        if (episode != otherEpisode) {
-            // A mirror can trail by one episode. Require the same year and a single spelling change.
-            return kotlin.math.abs(episode - otherEpisode) == 1 &&
-                first.year.toIntOrNull() in 1800..2199 && first.year == second.year &&
-                keyA.length >= 5 && keyA.length == keyB.length &&
-                keyA.indices.count { keyA[it] != keyB[it] } == 1
-        }
-        val shared = keyA.toSet().intersect(keyB.toSet()).size
-        if (shared >= 2 && shared * 2 >= minOf(keyA.length, keyB.length)) return true
-        val region = VodRules.country(first.regionTag) ?: return false
-        if (episode < 4 || first.year.toIntOrNull() !in 1800..2199 ||
-            first.year != second.year || region != VodRules.country(second.regionTag)
-        ) return false
-        // 完全無關譯名：dHash 距離 <= 1 直接放行；距離 2..3 須再通過 18x16 灰階縮圖 NCC >= 0.92 二次驗證
-        if (distance <= 1) return true
-        if (distance <= 3 && thumbnailLookup != null) {
+
+        fun nccAtLeast(threshold: Double): Boolean {
+            if (thumbnailLookup == null) return false
             val ta = first.posterUrl.takeIf { it.isNotBlank() }?.let(thumbnailLookup) ?: return false
             val tb = second.posterUrl.takeIf { it.isNotBlank() }?.let(thumbnailLookup) ?: return false
-            return PosterHash.ncc(ta, tb) >= 0.92
+            return PosterHash.ncc(ta, tb) >= threshold
         }
-        return false
+
+        val shared = sharedUniqueCharCount(keyA, keyB)
+        val minLen = minOf(keyA.length, keyB.length)
+        val titleSimilar = keyA == keyB ||
+            (shared >= 2 && shared * 2 >= minLen) ||
+            (minLen >= 4 && (keyA.contains(keyB) || keyB.contains(keyA)))
+
+        val episode = VodRules.progress(VodRules.cardRemark(first))?.takeIf { it in 1..9999 }
+        val otherEpisode = VodRules.progress(VodRules.cardRemark(second))?.takeIf { it in 1..9999 }
+
+        if (episode != null && otherEpisode != null) {
+            if (keyA == keyB) {
+                if (kotlin.math.abs(episode - otherEpisode) > 1) return false
+                return distance <= 3 || nccAtLeast(0.92)
+            }
+            if (episode != otherEpisode) {
+                // A mirror can trail by one episode. Require the same year and a single spelling change.
+                val validMirror = kotlin.math.abs(episode - otherEpisode) == 1 &&
+                    first.year.toIntOrNull() in 1800..2199 && first.year == second.year &&
+                    keyA.length >= 5 && keyA.length == keyB.length &&
+                    keyA.indices.count { keyA[it] != keyB[it] } == 1
+                return validMirror && (distance <= 3 || nccAtLeast(0.92))
+            }
+            if (titleSimilar) {
+                return distance <= 3 || nccAtLeast(0.92)
+            }
+            val region = VodRules.country(first.regionTag) ?: return false
+            if (episode < 4 || first.year.toIntOrNull() !in 1800..2199 ||
+                first.year != second.year || region != VodRules.country(second.regionTag)
+            ) return false
+            // 完全無關譯名：dHash <= 1 直接放行；2..3 須 NCC >= 0.92；微裁切 4..8 須 NCC >= 0.95
+            if (distance <= 1) return true
+            if (distance <= 3) return nccAtLeast(0.92)
+            return nccAtLeast(0.95)
+        }
+
+        // 任一方非數字集數（如電影 HD中字／正片、已完結、日期型綜藝）：必須有縮圖 NCC 像素二次驗證才放行
+        if (thumbnailLookup == null) return false
+        if (titleSimilar) {
+            return distance <= 6 && nccAtLeast(0.94)
+        }
+        val sameYear = first.year.toIntOrNull() in 1800..2199 && first.year == second.year
+        return (sameYear && distance <= 4 && nccAtLeast(0.96)) ||
+            (distance <= 2 && nccAtLeast(0.97))
     }
 
     fun mergePosters(
@@ -355,42 +405,47 @@ internal class VodCatalogMerger(private val itemScore: (VodItem) -> Int) {
         lookup: (String) -> Long?,
         thumbnailLookup: ((String) -> ByteArray?)? = null,
     ): List<VodItem> {
-        // At distance <= 3 at least one of the four 16-bit bands must match.
-        val index = HashMap<Int, MutableList<Pair<Int, Long>>>()
+        // 放寬 dHash 召回至 <= 8（搭配 posterCompatible 的嚴格 NCC 驗證），解決跨站微裁切海報距離 4..6 漏併問題
+        val maxDist = if (thumbnailLookup != null) 8 else 3
         val result = ArrayList<VodItem>(cards.size)
-        val keyCache = TitleKeyCache(cards.size * 2)
+        val resultHashes = ArrayList<Long?>(cards.size)
+        val metaCache = TitleMetaCache(cards.size * 2)
         for (card in cards) {
             // 系列單元合輯不可透過海報指紋誤併入單一作品
             if (card.seriesMembers.isNotEmpty()) {
                 result.add(card)
+                resultHashes.add(null)
                 continue
             }
             val hash = card.posterUrl.takeIf { it.isNotBlank() }?.let(lookup)
             if (hash == null) {
                 result.add(card)
+                resultHashes.add(null)
                 continue
             }
-            val bands = IntArray(4) { (it shl 16) or ((hash ushr (16 * it)).toInt() and 65535) }
-            val candidates = LinkedHashMap<Int, Int>()
-            for (band in bands) index[band]?.forEach { (pos, other) ->
+            var matchedPos = -1
+            var ambiguous = false
+            for (idx in resultHashes.indices) {
+                val other = resultHashes[idx] ?: continue
                 val dist = (hash xor other).countOneBits()
-                if (dist <= 3) {
-                    val prev = candidates[pos]
-                    if (prev == null || dist < prev) candidates[pos] = dist
+                if (dist > maxDist) continue
+                val target = result[idx]
+                if (posterCompatible(target, card, dist, metaCache.metaOf(target), metaCache.metaOf(card), thumbnailLookup)) {
+                    if (matchedPos >= 0) {
+                        ambiguous = true
+                        break
+                    }
+                    matchedPos = idx
                 }
             }
-            val pos = candidates.entries.singleOrNull { (idx, dist) ->
-                val target = result[idx]
-                posterCompatible(target, card, dist, keyCache.keyOf(target), keyCache.keyOf(card), thumbnailLookup)
-            }?.key
-            if (pos == null) {
-                for (band in bands) index.getOrPut(band) { mutableListOf() }.add(result.size to hash)
+            if (matchedPos < 0 || ambiguous) {
                 result.add(card)
+                resultHashes.add(hash)
             } else {
-                val first = result[pos]
+                val first = result[matchedPos]
                 val sources = (listOf(first) + first.alternateSources + card + card.alternateSources)
                     .distinctBy { it.detailUrl }.map { it.copy(alternateSources = emptyList()) }
-                result[pos] = combineGroup(sources, keepFirst = true)
+                result[matchedPos] = combineGroup(sources, keepFirst = true)
             }
         }
         return if (cards.size == result.size) cards else result

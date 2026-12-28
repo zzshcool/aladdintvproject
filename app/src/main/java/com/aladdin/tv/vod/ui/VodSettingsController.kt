@@ -60,6 +60,34 @@ class VodSettingsController(
             onCatalogChanged()
         }.create())
 
+    private data class SettingsEntry(
+        val id: String,
+        var label: String,
+        val onClick: () -> Unit,
+    )
+
+    private fun <T> showSingleChoiceDialog(
+        title: String,
+        options: List<T>,
+        current: T,
+        labelOf: (T) -> String,
+        onSelected: (T) -> Unit,
+    ) {
+        val labels = options.map(labelOf).toTypedArray()
+        val checkedIdx = options.indexOf(current).coerceAtLeast(0)
+        showManagedDialog(
+            AlertDialog.Builder(activity)
+                .setTitle(title)
+                .setSingleChoiceItems(labels, checkedIdx) { dialog, which ->
+                    val chosen = options.getOrNull(which) ?: return@setSingleChoiceItems
+                    dialog.dismiss()
+                    if (chosen != current) onSelected(chosen)
+                }
+                .setNegativeButton(R.string.vod_close, null)
+                .create()
+        )
+    }
+
     fun showSettingsMenu() {
         val themeLabel = when (repository.getThemeMode()) {
             VodThemeMode.DARK -> activity.getString(R.string.vod_theme_dark)
@@ -84,47 +112,37 @@ class VodSettingsController(
             activity.getString(R.string.vod_settings_item_update, updateController.getVersionSummaryText())
         }
 
-        val items = mutableListOf(
-            activity.getString(R.string.vod_settings_item_theme, themeLabel),
-            activity.getString(R.string.vod_settings_item_ui_mode, uiLabel),
-            activity.getString(R.string.vod_settings_item_health, buildSourcesSummaryText()),
-            updateLabel,
-            activity.getString(R.string.vod_settings_item_backup),
-            "快取空間：${repository.getCacheProfile().label}",
-            "片單快取有效期：${repository.getCacheTtlMode().label}",
-            activity.getString(R.string.vod_settings_item_clear_cache_sized, "計算中…"),
-            activity.getString(R.string.vod_settings_item_clear_records),
+        val entries = listOf(
+            SettingsEntry("theme", activity.getString(R.string.vod_settings_item_theme, themeLabel)) { showThemeModeDialog() },
+            SettingsEntry("ui_mode", activity.getString(R.string.vod_settings_item_ui_mode, uiLabel)) { showUiModeDialog() },
+            SettingsEntry("sources", activity.getString(R.string.vod_settings_item_health, buildSourcesSummaryText())) { showSourcesManagerDialog() },
+            SettingsEntry("update", updateLabel) { updateController.onUpdateButtonClicked() },
+            SettingsEntry("backup", activity.getString(R.string.vod_settings_item_backup)) { showBackupRestoreDialog() },
+            SettingsEntry("cache_profile", "快取空間：${repository.getCacheProfile().label}") { showCacheProfileDialog() },
+            SettingsEntry("cache_ttl", "片單快取有效期：${repository.getCacheTtlMode().label}") { showCacheTtlDialog() },
+            SettingsEntry("clear_cache", activity.getString(R.string.vod_settings_item_clear_cache_sized, "計算中…")) { onClearAllCache() },
+            SettingsEntry("clear_records", activity.getString(R.string.vod_settings_item_clear_records)) {
+                showManagedDialog(
+                    AlertDialog.Builder(activity)
+                        .setMessage(R.string.vod_clear_records_confirm)
+                        .setPositiveButton(R.string.vod_clear_history) { _, _ ->
+                            repository.clearWatchHistory()
+                            repository.clearSearchHistory()
+                            onRecordsChanged()
+                            Toast.makeText(activity, R.string.vod_records_cleared, Toast.LENGTH_SHORT).show()
+                        }
+                        .setNegativeButton(R.string.vod_close, null)
+                        .create()
+                )
+            },
         )
-        val adapter = ArrayAdapter(activity, R.layout.item_vod_settings_row, items)
+        val labels = entries.map { it.label }.toMutableList()
+        val adapter = ArrayAdapter(activity, R.layout.item_vod_settings_row, labels)
 
         val settingsDialog = AlertDialog.Builder(activity)
             .setTitle(R.string.vod_settings_title)
             .setAdapter(adapter) { _, which ->
-                when (which) {
-                    0 -> showThemeModeDialog()
-                    1 -> showUiModeDialog()
-                    2 -> showSourcesManagerDialog()
-                    3 -> updateController.onUpdateButtonClicked()
-                    4 -> showBackupRestoreDialog()
-                    5 -> showCacheProfileDialog()
-                    6 -> showCacheTtlDialog()
-                    7 -> onClearAllCache()
-
-                    8 -> {
-                        showManagedDialog(
-                            AlertDialog.Builder(activity)
-                                .setMessage(R.string.vod_clear_records_confirm)
-                                .setPositiveButton(R.string.vod_clear_history) { _, _ ->
-                                    repository.clearWatchHistory()
-                                    repository.clearSearchHistory()
-                                    onRecordsChanged()
-                                    Toast.makeText(activity, R.string.vod_records_cleared, Toast.LENGTH_SHORT).show()
-                                }
-                                .setNegativeButton(R.string.vod_close, null)
-                                .create()
-                        )
-                    }
-                }
+                entries.getOrNull(which)?.onClick?.invoke()
             }
             .setNegativeButton(R.string.vod_close, null)
             .create()
@@ -156,8 +174,13 @@ class VodSettingsController(
         cacheSizeJob = activity.lifecycleScope.launch {
             val sizeBytes = withContext(Dispatchers.IO) { cacheSizeBytesProvider() }
             if (settingsDialog.isShowing) {
-                items[7] = activity.getString(R.string.vod_settings_item_clear_cache_sized, formatCacheSize(sizeBytes))
-                adapter.notifyDataSetChanged()
+                val clearIdx = entries.indexOfFirst { it.id == "clear_cache" }
+                if (clearIdx >= 0) {
+                    val updated = activity.getString(R.string.vod_settings_item_clear_cache_sized, formatCacheSize(sizeBytes))
+                    entries[clearIdx].label = updated
+                    labels[clearIdx] = updated
+                    adapter.notifyDataSetChanged()
+                }
             }
         }
     }
@@ -345,102 +368,58 @@ class VodSettingsController(
         )
     }
 
-    private fun showCacheProfileDialog() {
-        val profiles = VodCacheProfile.entries
-        val labels = profiles.map { it.summary }.toTypedArray()
-        val current = repository.getCacheProfile()
-        val checkedIdx = profiles.indexOf(current).coerceAtLeast(0)
-
-        showManagedDialog(
-            AlertDialog.Builder(activity)
-                .setTitle("快取空間上限")
-                .setSingleChoiceItems(labels, checkedIdx) { dialog, which ->
-                    val chosen = profiles.getOrNull(which) ?: VodCacheProfile.STANDARD
-                    dialog.dismiss()
-                    if (chosen != current) {
-                        repository.setCacheProfile(chosen)
-                        onCachePolicyChanged()
-                        Toast.makeText(activity, "已切換為：${chosen.label}", Toast.LENGTH_SHORT).show()
-                    }
-                }
-                .setNegativeButton(R.string.vod_close, null)
-                .create()
-        )
+    private fun showCacheProfileDialog() = showSingleChoiceDialog(
+        title = "快取空間上限",
+        options = VodCacheProfile.entries,
+        current = repository.getCacheProfile(),
+        labelOf = { it.summary },
+    ) { chosen ->
+        repository.setCacheProfile(chosen)
+        onCachePolicyChanged()
+        Toast.makeText(activity, "已切換為：${chosen.label}", Toast.LENGTH_SHORT).show()
     }
 
-    private fun showCacheTtlDialog() {
-        val modes = VodCacheTtlMode.entries
-        val labels = modes.map { it.summary }.toTypedArray()
-        val current = repository.getCacheTtlMode()
-        val checkedIdx = modes.indexOf(current).coerceAtLeast(0)
-
-        showManagedDialog(
-            AlertDialog.Builder(activity)
-                .setTitle("片單快取有效期")
-                .setSingleChoiceItems(labels, checkedIdx) { dialog, which ->
-                    val chosen = modes.getOrNull(which) ?: VodCacheTtlMode.STANDARD
-                    dialog.dismiss()
-                    if (chosen != current) {
-                        repository.setCacheTtlMode(chosen)
-                        onCachePolicyChanged()
-                        Toast.makeText(activity, "已切換為：${chosen.label}", Toast.LENGTH_SHORT).show()
-                    }
-                }
-                .setNegativeButton(R.string.vod_close, null)
-                .create()
-        )
+    private fun showCacheTtlDialog() = showSingleChoiceDialog(
+        title = "片單快取有效期",
+        options = VodCacheTtlMode.entries,
+        current = repository.getCacheTtlMode(),
+        labelOf = { it.summary },
+    ) { chosen ->
+        repository.setCacheTtlMode(chosen)
+        onCachePolicyChanged()
+        Toast.makeText(activity, "已切換為：${chosen.label}", Toast.LENGTH_SHORT).show()
     }
 
-    private fun showThemeModeDialog() {
-        val modes = listOf(VodThemeMode.DARK, VodThemeMode.LIGHT, VodThemeMode.SYSTEM)
-        val labels = arrayOf(
-            activity.getString(R.string.vod_theme_dark),
-            activity.getString(R.string.vod_theme_light),
-            activity.getString(R.string.vod_theme_system),
-        )
-        val current = repository.getThemeMode()
-        val checkedIdx = modes.indexOf(current).coerceAtLeast(0)
-
-        showManagedDialog(
-            AlertDialog.Builder(activity)
-                .setTitle(R.string.vod_theme_dialog_title)
-                .setSingleChoiceItems(labels, checkedIdx) { dialog, which ->
-                    val chosen = modes.getOrNull(which) ?: VodThemeMode.DARK
-                    dialog.dismiss()
-                    if (chosen != current) {
-                        repository.setThemeMode(chosen)
-                        onApplyThemeMode(chosen)
-                    }
-                }
-                .setNegativeButton(R.string.vod_close, null)
-                .create()
-        )
+    private fun showThemeModeDialog() = showSingleChoiceDialog(
+        title = activity.getString(R.string.vod_theme_dialog_title),
+        options = listOf(VodThemeMode.DARK, VodThemeMode.LIGHT, VodThemeMode.SYSTEM),
+        current = repository.getThemeMode(),
+        labelOf = { mode ->
+            when (mode) {
+                VodThemeMode.DARK -> activity.getString(R.string.vod_theme_dark)
+                VodThemeMode.LIGHT -> activity.getString(R.string.vod_theme_light)
+                VodThemeMode.SYSTEM -> activity.getString(R.string.vod_theme_system)
+            }
+        },
+    ) { chosen ->
+        repository.setThemeMode(chosen)
+        onApplyThemeMode(chosen)
     }
 
-    private fun showUiModeDialog() {
-        val modes = listOf(VodUiMode.AUTO, VodUiMode.TV, VodUiMode.PHONE)
-        val labels = arrayOf(
-            activity.getString(R.string.vod_ui_mode_auto),
-            activity.getString(R.string.vod_ui_mode_tv),
-            activity.getString(R.string.vod_ui_mode_phone),
-        )
-        val current = repository.getUiMode()
-        val checkedIdx = modes.indexOf(current).coerceAtLeast(0)
-
-        showManagedDialog(
-            AlertDialog.Builder(activity)
-                .setTitle(R.string.vod_ui_mode_dialog_title)
-                .setSingleChoiceItems(labels, checkedIdx) { dialog, which ->
-                    val chosen = modes.getOrNull(which) ?: VodUiMode.AUTO
-                    dialog.dismiss()
-                    if (chosen != current) {
-                        repository.setUiMode(chosen)
-                        activity.recreate()
-                    }
-                }
-                .setNegativeButton(R.string.vod_close, null)
-                .create()
-        )
+    private fun showUiModeDialog() = showSingleChoiceDialog(
+        title = activity.getString(R.string.vod_ui_mode_dialog_title),
+        options = listOf(VodUiMode.AUTO, VodUiMode.TV, VodUiMode.PHONE),
+        current = repository.getUiMode(),
+        labelOf = { mode ->
+            when (mode) {
+                VodUiMode.AUTO -> activity.getString(R.string.vod_ui_mode_auto)
+                VodUiMode.TV -> activity.getString(R.string.vod_ui_mode_tv)
+                VodUiMode.PHONE -> activity.getString(R.string.vod_ui_mode_phone)
+            }
+        },
+    ) { chosen ->
+        repository.setUiMode(chosen)
+        activity.recreate()
     }
 
     private fun formatCacheSize(bytes: Long): String {

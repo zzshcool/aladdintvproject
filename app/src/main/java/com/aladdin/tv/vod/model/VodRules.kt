@@ -191,13 +191,37 @@ object VodRules {
     }
 
     private val episodeClassifier = Regex("""第|ep|集|期|話|话""", RegexOption.IGNORE_CASE)
+    private val movieSingleLabels = Regex(
+        """^(?:更新至?|正片|完整版|未刪減版?|未删减版?|搶先版?|抢先版?|cam|ts|tc|hd|bd|fhd|uhd|4k|1080[pi]?|720[pi]?|超清|藍光|蓝光|高清|中字|中文字幕|國語|国语|粵語|粤语|雙語|双语|原聲|原声|版)+$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val movieCompactTrim = Regex("""[\s()\[\]【】·\-_]+""")
+    private val movieLangTags = mapOf(
+        "國語" to "guoyu", "国语" to "guoyu",
+        "粵語" to "yueyu", "粤语" to "yueyu",
+        "原聲" to "yuansheng", "原声" to "yuansheng",
+    )
+
+    internal fun isMovieSingleLabel(title: String): Boolean {
+        val compact = title.lowercase().replace(movieCompactTrim, "")
+        if (compact.isEmpty()) return false
+        return movieSingleLabels.matches(compact)
+    }
+
+    private fun movieCanonicalKey(title: String): String {
+        val lang = movieLangTags.entries.firstOrNull { title.contains(it.key) }?.value
+        return if (lang != null) "__movie__:$lang" else "__movie__"
+    }
 
     /**
      * 判斷同一線路內兩筆相同 episodeKey 的標題是否為同一集的不同寫法
-     * （例如「第10集」與「第10期」、或不同畫質標籤「第10集 1080P」與「第10集 720P」）。
+     * （例如「第10集」與「第10期」、不同畫質標籤，或電影單集「正片」／「HD」／「HD中字」）。
      */
     internal fun sameEpisodeVariant(first: String, second: String): Boolean {
         if (isExtra(first) != isExtra(second)) return false
+        if (isMovieSingleLabel(first) && isMovieSingleLabel(second)) {
+            return movieCanonicalKey(first) == movieCanonicalKey(second)
+        }
         val orderA = episodeOrder(first) ?: return false
         val orderB = episodeOrder(second) ?: return false
         if (orderA != orderB) return false
@@ -207,6 +231,9 @@ object VodRules {
     }
 
     fun episodeKey(title: String): String {
+        if (!isExtra(title) && isMovieSingleLabel(title)) {
+            return movieCanonicalKey(title)
+        }
         val clean = cleanEpisode(title)
         val day = dateKey(clean)
         val numbers = number.findAll(if (day == null) clean else date.replaceFirst(clean, ""))

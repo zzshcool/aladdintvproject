@@ -13,11 +13,11 @@ import com.aladdin.tv.vod.model.VodFavoriteItem
 import com.aladdin.tv.vod.model.VodItem
 import com.aladdin.tv.vod.model.VodPlaySource
 import com.aladdin.tv.vod.model.VodSite
+import com.aladdin.tv.vod.model.VodSourceLine
 import com.aladdin.tv.vod.model.VodThemeMode
 import com.aladdin.tv.vod.model.VodUiMode
 import com.aladdin.tv.vod.model.VodWatchHistoryItem
 import com.aladdin.tv.vod.network.VodHttpClient
-import com.aladdin.tv.vod.network.VodImageLoader
 import com.aladdin.tv.vod.parser.MacCmsApiParser
 import com.aladdin.tv.vod.parser.SitePageResult
 import com.aladdin.tv.vod.parser.VodSiteParser
@@ -129,18 +129,32 @@ class VodRepository(
 
     private fun catalogFreshMs(): Long = getCacheTtlMode().ttlMs
 
-    fun applyCachePolicy(httpClient: VodHttpClient, imageLoader: VodImageLoader) {
-        val profile = getCacheProfile()
-        val ttlMode = getCacheTtlMode()
-        httpClient.updateCachePolicy(
-            cacheTtlMs = ttlMode.ttlMs,
-            maxCacheBytes = profile.pageBytes,
+    private data class CategoryPlan(
+        val primarySites: List<VodSite>,
+        val backupSites: List<VodSite>,
+        val primaryJobs: List<Pair<VodSite, String>>,
+    )
+
+    private fun planCategorySiteJobs(
+        category: VodCategory,
+        siteFilter: VodSite?,
+        yearFilter: String?,
+    ): CategoryPlan {
+        val supported = if (siteFilter != null) {
+            listOf(siteFilter)
+        } else {
+            enabledSites().filter { VodSiteParser.categoryUrls(it, category, yearFilter).isNotEmpty() }
+        }
+        if (supported.isEmpty()) return CategoryPlan(emptyList(), emptyList(), emptyList())
+        val (primary, backup) = selectActiveSites(
+            candidates = supported,
+            maxCount = MAX_ACTIVE_SITES_PER_CATEGORY,
+            forceAll = siteFilter != null,
         )
-        imageLoader.updateDiskPolicy(
-            maxBytes = profile.posterBytes,
-            maxAgeMs = profile.retentionDays * 24L * 60L * 60L * 1000L,
-            indexLimit = profile.indexLimit,
-        )
+        val jobs = primary.flatMap { site ->
+            VodSiteParser.categoryUrls(site, category, yearFilter).map { url -> site to url }
+        }
+        return CategoryPlan(primary, backup, jobs)
     }
     private val maxHistoryCount = 100
     private val maxFavoritesCount = 300
@@ -176,15 +190,7 @@ class VodRepository(
             )
         }
 
-        val targetSites = if (siteFilter != null) {
-            listOf(siteFilter)
-        } else {
-            val supported = enabledSites().filter { VodSiteParser.categoryUrls(it, category, yearFilter).isNotEmpty() }
-            selectActiveSites(supported, MAX_ACTIVE_SITES_PER_CATEGORY).first
-        }
-        val siteJobs = targetSites.flatMap { site ->
-            VodSiteParser.categoryUrls(site, category, yearFilter).map { url -> site to url }
-        }
+        val siteJobs = planCategorySiteJobs(category, siteFilter, yearFilter).primaryJobs
         if (siteJobs.isEmpty()) return@withContext null
 
         val orderMap = buildSiteOrderMap(siteJobs)
@@ -239,24 +245,10 @@ class VodRepository(
         if (forceRefresh && siteFilter == null) {
             healthMonitor.clearCooldowns()
         }
-        val supportedSites = if (siteFilter != null) {
-            listOf(siteFilter)
-        } else {
-            enabledSites().filter { VodSiteParser.categoryUrls(it, category, yearFilter).isNotEmpty() }
-        }
-        if (supportedSites.isEmpty()) {
-            return@withContext VodCatalogPage(items = emptyList())
-        }
-
-        // 「全部來源」依健康度與延遲挑選主力池（上限 8 站），其餘留作故障備援池自動遞補
-        val (primarySites, backupSites) = selectActiveSites(
-            candidates = supportedSites,
-            maxCount = MAX_ACTIVE_SITES_PER_CATEGORY,
-            forceAll = siteFilter != null,
-        )
-        val primaryJobs = primarySites.flatMap { site ->
-            VodSiteParser.categoryUrls(site, category, yearFilter).map { url -> site to url }
-        }
+        val plan = planCategorySiteJobs(category, siteFilter, yearFilter)
+        val primarySites = plan.primarySites
+        val backupSites = plan.backupSites
+        val primaryJobs = plan.primaryJobs
         if (primaryJobs.isEmpty()) {
             return@withContext VodCatalogPage(items = emptyList())
         }
@@ -337,11 +329,7 @@ class VodRepository(
                 delay(500)
             }
             val genAtCategoryStart = cacheGeneration.get()
-            val supported = enabledSites().filter { VodSiteParser.categoryUrls(it, category, null).isNotEmpty() }
-            val activeSites = selectActiveSites(supported, MAX_ACTIVE_SITES_PER_CATEGORY).first
-            val siteJobs = activeSites.flatMap { site ->
-                VodSiteParser.categoryUrls(site, category, null).map { url -> site to url }
-            }
+            val siteJobs = planCategorySiteJobs(category, null, null).primaryJobs
 
             if (siteJobs.isNotEmpty()) {
                 val resultsBag = java.util.Collections.synchronizedList(
@@ -692,7 +680,15 @@ class VodRepository(
             listOf(siteFilter) to emptyList()
         } else {
             val searchable = enabledSites().filter { it.supportsSearch && VodSiteParser.searchUrl(it, trimmed) != null }
-            selectActiveSites(searchable, MAX_ACTIVE_SITES_PER_SEARCH)
+            // 搜尋主力池優先保留健康且具直連 m3u8 的 MacCMS API 站，減少落回慢速網頁站
+            val (rankedAll, _) = selectActiveSites(searchable, searchable.size)
+            val prioritized = rankedAll.sortedBy { site ->
+                val cooldown = if (healthMonitor.isInCooldown(site)) 2 else 0
+                val apiBonus = if (site.isMacCmsApi) 0 else 1
+                cooldown + apiBonus
+            }
+            if (prioritized.size <= MAX_ACTIVE_SITES_PER_SEARCH) prioritized to emptyList()
+            else prioritized.take(MAX_ACTIVE_SITES_PER_SEARCH) to prioritized.drop(MAX_ACTIVE_SITES_PER_SEARCH)
         }
         val siteJobs = primarySites.mapNotNull { site ->
             val url = VodSiteParser.searchUrl(site, trimmed) ?: return@mapNotNull null
@@ -707,8 +703,8 @@ class VodRepository(
             clientSideYearFilter = null,
             onPartialResult = onPartialResult,
         )
-        // 首批 10 站搜尋無結果時，自動分批補查備援站避免遺漏第 11 站後獨有作品
-        if (siteFilter == null && page.items.isEmpty() && backupSites.isNotEmpty()) {
+        // 首批 10 站搜尋無結果或命中過少（< 3 部）時，自動補查備援池找回其餘片源並合併
+        if (siteFilter == null && page.items.size < 3 && backupSites.isNotEmpty()) {
             val backupJobs = backupSites.mapNotNull { site ->
                 val url = VodSiteParser.searchUrl(site, trimmed) ?: return@mapNotNull null
                 site to url
@@ -723,7 +719,8 @@ class VodRepository(
                     onPartialResult = onPartialResult,
                 )
                 page = VodCatalogPage(
-                    items = extra.items,
+                    items = if (page.items.isEmpty()) extra.items
+                    else catalogMerger.mergePages(page.items, extra.items, combine = true),
                     nextPageUrls = (page.nextPageUrls + extra.nextPageUrls).distinct(),
                     failedSites = (page.failedSites + extra.failedSites).distinct(),
                 )
@@ -732,30 +729,49 @@ class VodRepository(
         page
     }
 
+    private fun rankSourceLines(site: VodSite, lines: List<VodSourceLine>): List<VodSourceLine> {
+        if (lines.size <= 1) return lines
+        return lines.withIndex()
+            .sortedWith(
+                compareBy<IndexedValue<VodSourceLine>> { (_, line) ->
+                    val isDirectM3u8 = site.isMacCmsApi &&
+                        line.episodes.any { it.playUrl.contains(".m3u8", ignoreCase = true) }
+                    if (isDirectM3u8) 0 else 1
+                }.thenByDescending { (_, line) ->
+                    healthMonitor.lineScoreAdjustment(site, line.name)
+                }.thenBy { (_, line) ->
+                    VodSiteParser.sourceLinePriority(line.name)
+                }.thenBy { it.index }
+            )
+            .map { it.value }
+    }
+
     suspend fun loadCachedDetailSnapshot(item: VodItem): Pair<VodDetail, Boolean>? = withContext(Dispatchers.IO) {
         val cached = httpClient.readCachedHtml(item.detailUrl) ?: return@withContext null
-        val detail = runCatching { VodSiteParser.parseDetail(item.site, cached.html, item) }.getOrNull()
+        val parsed = runCatching { VodSiteParser.parseDetail(item.site, cached.html, item) }.getOrNull()
             ?: return@withContext null
-        if (detail.sourceLines.isEmpty()) return@withContext null
-        detail to !cached.isFresh
+        if (parsed.sourceLines.isEmpty()) return@withContext null
+        val ranked = parsed.copy(sourceLines = rankSourceLines(parsed.site, parsed.sourceLines))
+        ranked to !cached.isFresh
     }
 
     suspend fun loadDetail(item: VodItem, forceRefresh: Boolean = false): VodDetail = withContext(Dispatchers.IO) {
-        val fetched = httpClient.fetchHtmlWithMeta(
+        val fetched = httpClient.fetchHtmlWithMetaCancellable(
             urlString = item.detailUrl,
             forceRefresh = forceRefresh,
             fallbackToStaleOnError = !forceRefresh,
             autoCache = false,
         )
-        val detail = VodSiteParser.parseDetail(item.site, fetched.html, item)
+        val parsed = VodSiteParser.parseDetail(item.site, fetched.html, item)
         if (!fetched.fromCache) {
-            if (detail.sourceLines.isNotEmpty()) {
+            if (parsed.sourceLines.isNotEmpty()) {
                 httpClient.saveCachedHtml(item.detailUrl, fetched.html)
             } else if (!forceRefresh) {
                 loadCachedDetailSnapshot(item)?.first?.let { return@withContext it }
             }
         }
-        detail
+        if (parsed.sourceLines.size <= 1) parsed
+        else parsed.copy(sourceLines = rankSourceLines(parsed.site, parsed.sourceLines))
     }
 
     fun buildPlaySourcesFromDetail(

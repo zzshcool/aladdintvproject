@@ -328,10 +328,16 @@ class VodPosterAdapter(
         holder.itemView.contentDescription = listOf(displayTitle, remark)
             .filter { it.isNotBlank() }.joinToString("，")
 
+        val fallbackPosters = item.alternateSources
+            .filter { it.posterUrl.isNotBlank() && it.posterUrl != item.posterUrl }
+            .distinctBy { it.posterUrl }
+            .take(2)
+            .map { it.posterUrl to (it.site.baseUrl + "/") }
         imageLoader.load(
             imageView = holder.ivPoster,
             url = item.posterUrl,
             referer = item.site.baseUrl + "/",
+            fallbackUrls = fallbackPosters,
         )
     }
 
@@ -444,7 +450,6 @@ class VodPlaySourceAdapter(
     }
 
     override fun onBindViewHolder(holder: SourceViewHolder, position: Int) {
-        val source = sources[position]
         val isActive = position == activeIndex
         holder.itemView.isSelected = isActive
         holder.tvLabel.text = holder.itemView.context.getString(R.string.vod_line_numbered, position + 1)

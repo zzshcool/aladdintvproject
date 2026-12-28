@@ -196,7 +196,21 @@ object WebExtraSiteParser {
     )
     private val xyTitleAttrRegex = Regex("""title\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
     private val xyOrigAttrRegex = Regex("""data-original\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+    private val xySrcAttrRegex = Regex("""\bsrc\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
     private val xyNoteRegex = Regex("""<span\b[^>]*class\s*=\s*["'][^"']*\bpic-text\b[^"']*["'][^>]*>([\s\S]*?)</span>""", RegexOption.IGNORE_CASE)
+    private val xyHeadingRegex = Regex("""<h([2-5])\b[^>]*>([\s\S]*?)</h\1>""", RegexOption.IGNORE_CASE)
+    private val xyPlaylistUlRegex = Regex(
+        """<ul\b[^>]*class\s*=\s*["'][^"']*\bstui-content__playlist\b[^"']*["'][^>]*>([\s\S]*?)</ul>""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val xyDetailPosterRegex = Regex(
+        """<div\b[^>]*class\s*=\s*["'][^"']*\bstui-content__thumb\b[^"']*["'][^>]*>[\s\S]*?(?:data-original|src)\s*=\s*["']([^"']+)["']""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val xyH1Regex = Regex("""<h1[^>]*>([\s\S]*?)</h1>""", RegexOption.IGNORE_CASE)
+    private val xyMetaDescRegex = Regex("""<meta\s+name="description"\s+content="([^"]+)"""", RegexOption.IGNORE_CASE)
+    private val xyParenSuffixRegex = Regex("""（[^）]*）|\([^)]*\)""")
+    private val xyFallbackTitleRegex = Regex("""<h4[^>]*>[\s\S]*?<a[^>]*>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
     private val xyPlayRegex = Regex(
         """href\s*=\s*["']((?:https?:)?//[^"']*/vod/play/id/[0-9]+/sid/([0-9]+)/nid/([0-9]+)\.html|/vod/play/id/[0-9]+/sid/([0-9]+)/nid/([0-9]+)\.html)["'][^>]*>([\s\S]*?)</a>""",
         RegexOption.IGNORE_CASE,
@@ -212,12 +226,15 @@ object WebExtraSiteParser {
             val detailUrl = resolveUrl(base, thumb.groupValues[1]) ?: continue
             val title = clean(
                 xyTitleAttrRegex.find(thumb.value)?.groupValues?.get(1)
-                    ?: Regex("""<h4[^>]*>[\s\S]*?<a[^>]*>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
-                        .find(block)?.groupValues?.get(1)
+                    ?: xyFallbackTitleRegex.find(block)?.groupValues?.get(1)
                     ?: ""
             )
             if (title.isEmpty() || !seen.add(detailUrl)) continue
-            val poster = resolveUrl(base, xyOrigAttrRegex.find(thumb.value)?.groupValues?.get(1).orEmpty()).orEmpty()
+            val rawPoster = xyOrigAttrRegex.find(thumb.value)?.groupValues?.get(1)
+                ?: xySrcAttrRegex.find(thumb.value)?.groupValues?.get(1)
+                    ?.takeUnless { it.startsWith("data:") || it.contains("load", ignoreCase = true) }
+                ?: ""
+            val poster = resolveUrl(base, rawPoster).orEmpty()
             val remark = clean(xyNoteRegex.find(thumb.groupValues[2])?.groupValues?.get(1).orEmpty())
             items.add(
                 VodItem(
@@ -235,37 +252,75 @@ object WebExtraSiteParser {
 
     private fun parseXiaoyaDetail(html: String, fallbackItem: VodItem): VodDetail {
         val base = fallbackItem.detailUrl.toHttpUrl()
-        val title = clean(Regex("""<h1[^>]*>([\s\S]*?)</h1>""", RegexOption.IGNORE_CASE).find(html)?.groupValues?.get(1).orEmpty())
+        val title = clean(xyH1Regex.find(html)?.groupValues?.get(1).orEmpty())
             .ifEmpty { fallbackItem.title }
-        val synopsis = clean(
-            Regex("""<meta\s+name="description"\s+content="([^"]+)"""", RegexOption.IGNORE_CASE)
-                .find(html)?.groupValues?.get(1).orEmpty()
-        )
-        val grouped = LinkedHashMap<String, MutableList<VodEpisode>>()
-        val seen = HashSet<String>()
-        for (m in xyPlayRegex.findAll(html)) {
-            val epTitle = clean(m.groupValues[6])
-            if (epTitle.isEmpty() || epTitle.contains("立即播放") || epTitle.contains("立即觀看")) continue
-            val playUrl = resolveUrl(base, m.groupValues[1]) ?: continue
-            if (!seen.add(playUrl)) continue
-            val sid = m.groupValues[2].ifEmpty { m.groupValues[4] }
-            val nid = (m.groupValues[3].ifEmpty { m.groupValues[5] }).toLongOrNull() ?: 1L
-            grouped.getOrPut(sid) { mutableListOf() }.add(
-                VodEpisode(title = epTitle, playUrl = playUrl, orderNumber = nid, sid = sid)
-            )
+        val poster = fallbackItem.posterUrl.ifBlank {
+            xyDetailPosterRegex.find(html)?.groupValues?.get(1)
+                ?.takeUnless { it.startsWith("data:") }
+                ?.let { resolveUrl(base, it) }
+                .orEmpty()
         }
-        val lines = grouped.entries.mapIndexed { idx, (sid, eps) ->
-            VodSourceLine(
-                name = "小鴨線路 ${idx + 1}",
-                sid = sid,
-                episodes = eps.sortedBy { it.orderNumber },
-            )
+        val synopsis = clean(xyMetaDescRegex.find(html)?.groupValues?.get(1).orEmpty())
+        val parsedLines = mutableListOf<VodSourceLine>()
+        val seen = HashSet<String>()
+        // 依 stui-pannel__head 切分區塊，O(n) 掃描且天然隔離「劇情介紹」與各條播放線路
+        for (chunk in html.split("stui-pannel__head").drop(1)) {
+            val ulMatch = xyPlaylistUlRegex.find(chunk) ?: continue
+            val headingHtml = chunk.substring(0, ulMatch.range.first)
+            val rawLineName = clean(xyHeadingRegex.find(headingHtml)?.groupValues?.get(2).orEmpty())
+                .replace(xyParenSuffixRegex, "")
+                .trim()
+            val ulHtml = ulMatch.groupValues[1]
+            val eps = mutableListOf<VodEpisode>()
+            var lineSid = ""
+            for (m in xyPlayRegex.findAll(ulHtml)) {
+                val epTitle = clean(m.groupValues[6])
+                if (epTitle.isEmpty() || epTitle.contains("立即播放") || epTitle.contains("立即觀看")) continue
+                val playUrl = resolveUrl(base, m.groupValues[1]) ?: continue
+                if (!seen.add(playUrl)) continue
+                val sid = m.groupValues[2].ifEmpty { m.groupValues[4] }
+                val nid = (m.groupValues[3].ifEmpty { m.groupValues[5] }).toLongOrNull() ?: (eps.size + 1).toLong()
+                if (lineSid.isEmpty() && sid.isNotEmpty()) lineSid = sid
+                eps.add(VodEpisode(title = epTitle, playUrl = playUrl, orderNumber = nid, sid = sid))
+            }
+            if (eps.isNotEmpty()) {
+                parsedLines.add(
+                    VodSourceLine(
+                        name = rawLineName.ifEmpty { "小鴨線路 ${parsedLines.size + 1}" },
+                        sid = lineSid.ifEmpty { "${parsedLines.size + 1}" },
+                        episodes = eps.sortedBy { it.orderNumber },
+                    )
+                )
+            }
+        }
+        val lines = if (parsedLines.isNotEmpty()) {
+            parsedLines.sortedBy { VodSiteParser.sourceLinePriority(it.name) }
+        } else {
+            val grouped = LinkedHashMap<String, MutableList<VodEpisode>>()
+            for (m in xyPlayRegex.findAll(html)) {
+                val epTitle = clean(m.groupValues[6])
+                if (epTitle.isEmpty() || epTitle.contains("立即播放") || epTitle.contains("立即觀看")) continue
+                val playUrl = resolveUrl(base, m.groupValues[1]) ?: continue
+                if (!seen.add(playUrl)) continue
+                val sid = m.groupValues[2].ifEmpty { m.groupValues[4] }
+                val nid = (m.groupValues[3].ifEmpty { m.groupValues[5] }).toLongOrNull() ?: 1L
+                grouped.getOrPut(sid) { mutableListOf() }.add(
+                    VodEpisode(title = epTitle, playUrl = playUrl, orderNumber = nid, sid = sid)
+                )
+            }
+            grouped.entries.mapIndexed { idx, (sid, eps) ->
+                VodSourceLine(
+                    name = "小鴨線路 ${idx + 1}",
+                    sid = sid,
+                    episodes = eps.sortedBy { it.orderNumber },
+                )
+            }
         }
         return VodDetail(
             site = VodSite.XIAOYA_777,
             title = title,
             detailUrl = fallbackItem.detailUrl,
-            posterUrl = fallbackItem.posterUrl,
+            posterUrl = poster,
             remark = fallbackItem.remark,
             synopsis = synopsis,
             sourceLines = lines,

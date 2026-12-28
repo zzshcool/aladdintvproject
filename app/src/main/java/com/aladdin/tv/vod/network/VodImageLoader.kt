@@ -87,6 +87,7 @@ class VodImageLoader(
     }
 
     private fun rememberFingerprint(url: String, file: File, bitmap: Bitmap, downloaded: Boolean) {
+        val hadInMemory = fingerprints.get(url) != null && thumbnails.get(url) != null
         val sidecar = File(diskFolder, file.name + ".dh1")
         val thumbFile = File(diskFolder, file.name + ".th1")
         fingerprints.remove(url)
@@ -132,7 +133,7 @@ class VodImageLoader(
             if (savedThumb == null && computedThumb != null && file.isFile) {
                 thumbFile.writeBytes(computedThumb)
             }
-            if (wroteNew) {
+            if (wroteNew || !hadInMemory) {
                 onFingerprintUpdated?.invoke()
             }
         }
@@ -156,12 +157,19 @@ class VodImageLoader(
         referer: String? = null,
         targetWidthPx: Int = 260,
         targetHeightPx: Int = 380,
+        fallbackUrls: List<Pair<String, String?>> = emptyList(),
     ) {
         val previousJob = imageView.getTag(R.id.vod_tag_image_job) as? Job
         previousJob?.cancel()
         imageView.setTag(R.id.vod_tag_image_job, null)
 
-        if (url.isBlank()) {
+        val candidates = buildList<Pair<String, String?>> {
+            if (url.isNotBlank()) add(url to referer)
+            for ((fbUrl, fbRef) in fallbackUrls) {
+                if (fbUrl.isNotBlank() && none { it.first == fbUrl }) add(fbUrl to fbRef)
+            }
+        }
+        if (candidates.isEmpty()) {
             imageView.setTag(R.id.vod_tag_image_url, null)
             imageView.animate().cancel()
             imageView.alpha = 1f
@@ -169,28 +177,42 @@ class VodImageLoader(
             return
         }
 
-        imageView.setTag(R.id.vod_tag_image_url, url)
+        val tagKey = candidates.first().first
+        imageView.setTag(R.id.vod_tag_image_url, tagKey)
 
-        val memBitmap = memoryCache.get(url)
-        if (memBitmap != null && !memBitmap.isRecycled) {
-            imageView.animate().cancel()
-            imageView.alpha = 1f
-            imageView.setImageBitmap(memBitmap)
-            return
+        for ((candUrl, _) in candidates) {
+            val memBitmap = memoryCache.get(candUrl)
+            if (memBitmap != null && !memBitmap.isRecycled) {
+                imageView.animate().cancel()
+                imageView.alpha = 1f
+                imageView.setImageBitmap(memBitmap)
+                return
+            }
         }
 
         imageView.animate().cancel()
         imageView.setImageDrawable(null)
         val job = scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                // 磁碟快取命中不需等待網路下載名額與下載鎖，切頁時可即時呈現
-                loadBitmapFromDisk(url, targetWidthPx, targetHeightPx)
-            } ?: posterSlots.withPermit {
-                loadBitmapFromNetwork(url, referer, targetWidthPx, targetHeightPx)
+            // 先掃過全部候選（主圖＋備援）的磁碟快取，避免備援已在磁碟卻先卡死等待失效主圖的網路逾時
+            var loaded: Pair<Bitmap, Boolean>? = withContext(Dispatchers.IO) {
+                var hit: Pair<Bitmap, Boolean>? = null
+                for ((candUrl, _) in candidates) {
+                    hit = loadBitmapFromDisk(candUrl, targetWidthPx, targetHeightPx)
+                    if (hit != null) break
+                }
+                hit
             }
-            val bitmap = result?.first
-            val fromNetwork = result?.second == true
-            if (imageView.getTag(R.id.vod_tag_image_url) == url && bitmap != null && !bitmap.isRecycled) {
+            if (loaded == null) {
+                for ((candUrl, candRef) in candidates) {
+                    loaded = posterSlots.withPermit {
+                        loadBitmapFromNetwork(candUrl, candRef, targetWidthPx, targetHeightPx)
+                    }
+                    if (loaded != null) break
+                }
+            }
+            val bitmap = loaded?.first
+            val fromNetwork = loaded?.second == true
+            if (imageView.getTag(R.id.vod_tag_image_url) == tagKey && bitmap != null && !bitmap.isRecycled) {
                 imageView.setImageBitmap(bitmap)
                 if (fromNetwork) {
                     imageView.alpha = 0.35f

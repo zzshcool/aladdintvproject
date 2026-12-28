@@ -708,4 +708,109 @@ class VodRulesTest {
         assertEquals(1, merger.mergePages(listOf(y2024), listOf(blankYear), true).size)
         assertEquals(2, merger.mergePages(listOf(y2023), listOf(blankYear), true).size)
     }
+
+    @Test fun simplifiedSearchMovieSingleMergeAndXiaoyaLineRanking() {
+        // 1. 簡體搜尋轉換與 MacCMS API 搜尋 URL
+        assertEquals("车顶上的玄天上帝", VodTitle.toSimplifiedSearch("車頂上的玄天上帝"))
+        val ffzySearch = VodSiteParser.searchUrl(VodSite.FFZY_API, "車頂上的玄天上帝").orEmpty()
+        assertTrue(ffzySearch.contains("%E8%BD%A6%E9%A1%B6%E4%B8%8A%E7%9A%84%E7%8E%84%E5%A4%A9%E4%B8%8A%E5%B8%9D"))
+
+        // 2. 電影單集標籤（正片／HD／HD中字）歸併為單一入口，語音版維持區隔
+        assertEquals(VodRules.episodeKey("正片"), VodRules.episodeKey("HD"))
+        assertEquals(VodRules.episodeKey("HD"), VodRules.episodeKey("HD中字"))
+        assertNotEquals(VodRules.episodeKey("HD國語"), VodRules.episodeKey("HD粵語"))
+        val movieDetail = VodDetail(
+            site = VodSite.XIAOYA_777,
+            title = "車頂上的玄天上帝",
+            detailUrl = "https://777tv.ai/vod/detail/id/266617.html",
+            posterUrl = "",
+            remark = "HD",
+            synopsis = "",
+            sourceLines = listOf(
+                VodSourceLine("光速線路", "5", listOf(VodEpisode("正片", "https://play.777tv.ai/5", 1, "5"))),
+                VodSourceLine("豪華線路", "7", listOf(VodEpisode("HD", "https://play.777tv.ai/7", 1, "7"))),
+                VodSourceLine("優質線路", "13", listOf(VodEpisode("HD中字", "https://play.777tv.ai/13", 1, "13"))),
+            ),
+        )
+        assertEquals(1, EpisodeCatalog(movieDetail, 0).episodes.size)
+
+        // 3. 小鴨影音解析真實線路名（含前置 <h4> 劇情介紹區塊）、套用穩定度排序（速播線路排後）並回填詳情頁海報
+        val html = """
+            <h1>車頂上的玄天上帝</h1>
+            <div class="stui-content__thumb"><img data-original="https://img.example/poster.jpg" /></div>
+            <div class="stui-pannel clearfix" id="desc">
+                <div class="stui-pannel__head clearfix"><h4 class="title"> 劇情介紹 </h4></div>
+                <div class="stui-content__desc"><p>簡介內容</p></div>
+            </div>
+            <div class="stui-pannel clearfix">
+                <div class="stui-pannel__head clearfix"><h4 class="title"> 速播線路 </h4></div>
+                <ul class="stui-content__playlist clearfix"><li><a href="//play.777tv.ai/vod/play/id/266617/sid/8/nid/1.html">正片</a></li></ul>
+            </div>
+            <div class="stui-pannel clearfix">
+                <div class="stui-pannel__head clearfix"><h4 class="title"> 光速線路 </h4></div>
+                <ul class="stui-content__playlist clearfix"><li><a href="//play.777tv.ai/vod/play/id/266617/sid/5/nid/1.html">HD</a></li></ul>
+            </div>
+            <div class="stui-pannel clearfix">
+                <div class="stui-pannel__head clearfix"><h4 class="title"> 豪華線路 </h4></div>
+                <ul class="stui-content__playlist clearfix"><li><a href="//play.777tv.ai/vod/play/id/266617/sid/7/nid/1.html">HD中字</a></li></ul>
+            </div>
+        """.trimIndent()
+        val parsed = VodSiteParser.parseDetail(
+            VodSite.XIAOYA_777,
+            html,
+            VodItem(VodSite.XIAOYA_777, "車頂上的玄天上帝", "https://777tv.ai/vod/detail/id/266617.html"),
+        )
+        assertEquals("https://img.example/poster.jpg", parsed.posterUrl)
+        assertEquals(listOf("光速線路", "豪華線路", "速播線路"), parsed.sourceLines.map { it.name })
+    }
+
+    @Test fun croppedPosterNccNonNumericRemarksAndSubtitleBracketsMerge() {
+        val baseThumb = ByteArray(PosterHash.THUMB_BYTES) { i -> ((i * 7 + (i / 18) * 19) % 200 + 20).toByte() }
+        val similarThumb = ByteArray(PosterHash.THUMB_BYTES) { i -> (((baseThumb[i].toInt() and 255) + 8).coerceAtMost(255)).toByte() }
+        val diffThumb = ByteArray(PosterHash.THUMB_BYTES) { i -> (255 - (baseThumb[i].toInt() and 255)).toByte() }
+
+        // 1. 截圖案例：鄉村魔髮師第二季 vs 小鎮魔發師第二季，跨站微裁切 dHash 距離 = 5 且 NCC 高相似
+        val barberA = VodItem(VodSite.AIGM_TV, "鄉村魔髮師第二季", "barber_a", "p_barber_a", "更新至05期", "韓國", "2026")
+        val barberB = VodItem(VodSite.TW_DRAMAQ, "小鎮魔發師第二季", "barber_b", "p_barber_b", "更新第05集", "韓國", "2026")
+        val dist5Hash: (String) -> Long? = { if (it == "p_barber_a") 0L else 0b11111L }
+        // 無縮圖時維持嚴格距離 <= 3，不誤併
+        assertEquals(2, merger.mergePosters(listOf(barberA, barberB), dist5Hash).size)
+        // 有高相似度縮圖（NCC >= 0.92）時即使 dHash = 5 亦正確合併
+        assertEquals(
+            1,
+            merger.mergePosters(listOf(barberA, barberB), dist5Hash) {
+                if (it == "p_barber_a") baseThumb else similarThumb
+            }.size,
+        )
+        // 縮圖不相似時仍拒絕合併
+        assertEquals(
+            2,
+            merger.mergePosters(listOf(barberA, barberB), dist5Hash) {
+                if (it == "p_barber_a") baseThumb else diffThumb
+            }.size,
+        )
+
+        // 2. 截圖案例：2026 SBS 歌謠大戰 (30週年歌謠大戰) vs 2026 SBS 歌謠大戰（含括號副標題＋HD中字非數字集數）
+        val sbsA = VodItem(VodSite.SUONI_API, "2026 SBS 歌謠大戰 (30週年歌謠大戰)", "sbs_a", "p_sbs_a", "更新第04集", "韓國", "2026")
+        val sbsB = VodItem(VodSite.AIGM_TV, "2026 SBS 歌謠大戰", "sbs_b", "p_sbs_b", "HD中字", "韓國", "2026")
+        // 透過括號副標題別名在無海報時即可直接合併
+        assertEquals(1, merger.mergePages(listOf(sbsA), listOf(sbsB), true).size)
+        assertEquals(1, merger.mergePages(listOf(sbsB), listOf(sbsA), true).size)
+        // 透過海報 NCC 即使一方為 HD中字（非數字集數）亦可合併
+        val dist1Hash: (String) -> Long? = { if (it == "p_sbs_a") 0L else 1L }
+        assertEquals(
+            1,
+            merger.mergePosters(listOf(sbsA, sbsB), dist1Hash) {
+                if (it == "p_sbs_a") baseThumb else similarThumb
+            }.size,
+        )
+        // 負向保護：括號內為版次／季數時不可誤拆並合併
+        val seasonOne = VodItem(VodSite.AIGM_TV, "星空", "star_1", "p_star_1", "HD中字", "韓國", "2026")
+        val seasonTwo = VodItem(VodSite.TW_DRAMAQ, "星空 (第二季)", "star_2", "p_star_2", "全12集", "韓國", "2026")
+        assertEquals(2, merger.mergePages(listOf(seasonOne), listOf(seasonTwo), true).size)
+        assertEquals(
+            2,
+            merger.mergePosters(listOf(seasonOne, seasonTwo), { 0L }) { baseThumb }.size,
+        )
+    }
 }

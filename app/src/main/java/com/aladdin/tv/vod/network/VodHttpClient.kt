@@ -91,35 +91,94 @@ class VodHttpClient(
     fun fetchHtml(urlString: String, forceRefresh: Boolean = false, cookieHeader: String? = null): String =
         fetchHtmlWithMeta(urlString, forceRefresh = forceRefresh, cookieHeader = cookieHeader).html
 
+    private fun readValidHtmlCache(cacheFile: File): Pair<String, Long>? {
+        if (!cacheFile.isFile) return null
+        val age = (System.currentTimeMillis() - cacheFile.lastModified()).coerceAtLeast(0L)
+        if (age > MAX_STALE_MS) return null
+        val content = runCatching { cacheFile.readText(Charsets.UTF_8) }.getOrNull()
+        if (content.isNullOrEmpty()) return null
+        return content to age
+    }
+
+    private fun buildTextRequest(target: HttpUrl, cookieHeader: String?): Request =
+        Request.Builder()
+            .url(target)
+            .header("User-Agent", USER_AGENT)
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Accept-Language", "zh-TW,zh;q=0.9,en;q=0.8")
+            .apply { if (!cookieHeader.isNullOrBlank()) header("Cookie", cookieHeader) }
+            .build()
+
     @Throws(IOException::class)
-    fun fetchHtmlWithMeta(
+    private fun parseTextResponse(originUrl: HttpUrl, target: HttpUrl, response: Response): Pair<String?, HttpUrl?> {
+        if (response.isRedirect) {
+            val next = response.header("Location")?.let(target::resolve)
+            if (next == null || !isSameSite(originUrl, next)) {
+                throw IOException("Unsupported cross-site redirect")
+            }
+            return null to next
+        }
+        if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
+        val body = response.body ?: throw IOException("Empty response body")
+        val source = body.source()
+        if (source.request(MAX_PAGE_BYTES + 1)) {
+            throw IOException("Response exceeds size limit")
+        }
+        val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+        return source.readString(charset) to null
+    }
+
+    private fun buildImageRequest(target: HttpUrl, referer: String?): Request =
+        Request.Builder()
+            .url(target)
+            .header("User-Agent", USER_AGENT)
+            .header("Accept", "image/webp,image/apng,image/*,*/*;q=0.8")
+            .apply { if (!referer.isNullOrBlank()) header("Referer", referer) }
+            .build()
+
+    @Throws(IOException::class)
+    private fun parseImageResponse(target: HttpUrl, response: Response): Pair<ByteArray?, HttpUrl?> {
+        if (response.isRedirect) {
+            val next = response.header("Location")?.let(target::resolve)
+                ?: throw IOException("Missing redirect location")
+            if (!next.isHttps && next.scheme != "http") {
+                throw IOException("Unsupported redirect scheme")
+            }
+            return null to next
+        }
+        if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
+        val body = response.body ?: throw IOException("Empty image body")
+        val source = body.source()
+        if (source.request(MAX_IMAGE_BYTES + 1)) {
+            throw IOException("Image exceeds size limit")
+        }
+        return source.readByteArray() to null
+    }
+
+    @Throws(IOException::class)
+    private inline fun fetchHtmlWithPolicy(
         urlString: String,
-        forceRefresh: Boolean = false,
-        cookieHeader: String? = null,
-        fallbackToStaleOnError: Boolean = true,
-        autoCache: Boolean = true,
+        forceRefresh: Boolean,
+        cookieHeader: String?,
+        fallbackToStaleOnError: Boolean,
+        autoCache: Boolean,
+        executeFetch: (HttpUrl, String?) -> String,
     ): VodHtmlFetchResult {
         val url = urlString.toHttpUrl()
         val cacheKey = sha256("$urlString|${cookieHeader.orEmpty()}")
         val cacheFile = File(htmlCacheFolder, cacheKey)
+        val cachedEntry = readValidHtmlCache(cacheFile)
 
-        val cachedAgeMs = if (cacheFile.isFile) (System.currentTimeMillis() - cacheFile.lastModified()).coerceAtLeast(0L) else Long.MAX_VALUE
-        val cached = if (cacheFile.isFile && cachedAgeMs <= MAX_STALE_MS) {
-            runCatching { cacheFile.readText(Charsets.UTF_8) }.getOrNull()
-        } else {
-            null
-        }
-
-        if (!forceRefresh && !cached.isNullOrEmpty() && cachedAgeMs < cacheTtlMs) {
-            return VodHtmlFetchResult(html = cached, fromCache = true, latencyMs = 0L)
+        if (!forceRefresh && cachedEntry != null && cachedEntry.second < cacheTtlMs) {
+            return VodHtmlFetchResult(html = cachedEntry.first, fromCache = true, latencyMs = 0L)
         }
 
         val startNs = System.nanoTime()
         val fresh = try {
-            executeTextRequest(url, cookieHeader)
+            executeFetch(url, cookieHeader)
         } catch (error: IOException) {
-            if (fallbackToStaleOnError && !cached.isNullOrEmpty()) {
-                return VodHtmlFetchResult(html = cached, fromCache = true, latencyMs = 0L)
+            if (fallbackToStaleOnError && cachedEntry != null) {
+                return VodHtmlFetchResult(html = cachedEntry.first, fromCache = true, latencyMs = 0L)
             }
             throw error
         }
@@ -130,6 +189,22 @@ class VodHttpClient(
         }
         return VodHtmlFetchResult(html = fresh, fromCache = false, latencyMs = latencyMs)
     }
+
+    @Throws(IOException::class)
+    fun fetchHtmlWithMeta(
+        urlString: String,
+        forceRefresh: Boolean = false,
+        cookieHeader: String? = null,
+        fallbackToStaleOnError: Boolean = true,
+        autoCache: Boolean = true,
+    ): VodHtmlFetchResult = fetchHtmlWithPolicy(
+        urlString = urlString,
+        forceRefresh = forceRefresh,
+        cookieHeader = cookieHeader,
+        fallbackToStaleOnError = fallbackToStaleOnError,
+        autoCache = autoCache,
+        executeFetch = ::executeTextRequest,
+    )
 
     /**
      * 由呼叫端在確認 HTML 解析有效後寫入磁碟快取，避免驗證頁或異常 HTTP 200 覆蓋既有良好快取。
@@ -155,31 +230,11 @@ class VodHttpClient(
     fun fetchBytes(urlString: String, referer: String? = null): ByteArray {
         var target = urlString.toHttpUrl()
         repeat(5) {
-            val reqBuilder = Request.Builder()
-                .url(target)
-                .header("User-Agent", USER_AGENT)
-                .header("Accept", "image/webp,image/apng,image/*,*/*;q=0.8")
-            if (!referer.isNullOrBlank()) {
-                reqBuilder.header("Referer", referer)
+            val (bytes, next) = client.newCall(buildImageRequest(target, referer)).execute().use { response ->
+                parseImageResponse(target, response)
             }
-            client.newCall(reqBuilder.build()).execute().use { response ->
-                if (response.isRedirect) {
-                    val next = response.header("Location")?.let(target::resolve)
-                        ?: throw IOException("Missing redirect location")
-                    if (!next.isHttps && next.scheme != "http") {
-                        throw IOException("Unsupported redirect scheme")
-                    }
-                    target = next
-                } else {
-                    if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-                    val body = response.body ?: throw IOException("Empty image body")
-                    val source = body.source()
-                    if (source.request(MAX_IMAGE_BYTES + 1)) {
-                        throw IOException("Image exceeds size limit")
-                    }
-                    return source.readByteArray()
-                }
-            }
+            if (bytes != null) return bytes
+            target = next ?: throw IOException("Missing redirect location")
         }
         throw IOException("Too many redirects")
     }
@@ -188,49 +243,11 @@ class VodHttpClient(
     suspend fun fetchBytesCancellable(urlString: String, referer: String? = null): ByteArray {
         var target = urlString.toHttpUrl()
         repeat(5) {
-            val reqBuilder = Request.Builder()
-                .url(target)
-                .header("User-Agent", USER_AGENT)
-                .header("Accept", "image/webp,image/apng,image/*,*/*;q=0.8")
-            if (!referer.isNullOrBlank()) {
-                reqBuilder.header("Referer", referer)
-            }
-            val (redirectTarget, bytes) = suspendCancellableCoroutine<Pair<HttpUrl?, ByteArray?>> { cont ->
-                val call = client.newCall(reqBuilder.build())
-                cont.invokeOnCancellation { call.cancel() }
-                call.enqueue(object : Callback {
-                    override fun onFailure(call: Call, e: IOException) {
-                        if (cont.isActive) cont.resumeWithException(e)
-                    }
-
-                    override fun onResponse(call: Call, response: Response) {
-                        response.use { res ->
-                            try {
-                                if (res.isRedirect) {
-                                    val next = res.header("Location")?.let(target::resolve)
-                                        ?: throw IOException("Missing redirect location")
-                                    if (!next.isHttps && next.scheme != "http") {
-                                        throw IOException("Unsupported redirect scheme")
-                                    }
-                                    if (cont.isActive) cont.resume(next to null)
-                                } else {
-                                    if (!res.isSuccessful) throw IOException("HTTP ${res.code}")
-                                    val body = res.body ?: throw IOException("Empty image body")
-                                    val source = body.source()
-                                    if (source.request(MAX_IMAGE_BYTES + 1)) {
-                                        throw IOException("Image exceeds size limit")
-                                    }
-                                    if (cont.isActive) cont.resume(null to source.readByteArray())
-                                }
-                            } catch (e: IOException) {
-                                if (cont.isActive) cont.resumeWithException(e)
-                            }
-                        }
-                    }
-                })
+            val (bytes, next) = executeCallCancellable(buildImageRequest(target, referer)) { response ->
+                parseImageResponse(target, response)
             }
             if (bytes != null) return bytes
-            target = redirectTarget ?: throw IOException("Missing redirect location")
+            target = next ?: throw IOException("Missing redirect location")
         }
         throw IOException("Too many redirects")
     }
@@ -242,32 +259,11 @@ class VodHttpClient(
         }
         var target = originUrl
         repeat(5) {
-            val reqBuilder = Request.Builder()
-                .url(target)
-                .header("User-Agent", USER_AGENT)
-                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-                .header("Accept-Language", "zh-TW,zh;q=0.9,en;q=0.8")
-            if (!cookieHeader.isNullOrBlank()) {
-                reqBuilder.header("Cookie", cookieHeader)
+            val (text, next) = client.newCall(buildTextRequest(target, cookieHeader)).execute().use { response ->
+                parseTextResponse(originUrl, target, response)
             }
-            client.newCall(reqBuilder.build()).execute().use { response ->
-                if (response.isRedirect) {
-                    val next = response.header("Location")?.let(target::resolve)
-                    if (next == null || !isSameSite(originUrl, next)) {
-                        throw IOException("Unsupported cross-site redirect")
-                    }
-                    target = next
-                } else {
-                    if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-                    val body = response.body ?: throw IOException("Empty response body")
-                    val source = body.source()
-                    if (source.request(MAX_PAGE_BYTES + 1)) {
-                        throw IOException("Response exceeds size limit")
-                    }
-                    val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
-                    return source.readString(charset)
-                }
-            }
+            if (text != null) return text
+            target = next ?: throw IOException("Missing redirect location")
         }
         throw IOException("Too many redirects")
     }
@@ -294,38 +290,14 @@ class VodHttpClient(
         cookieHeader: String? = null,
         fallbackToStaleOnError: Boolean = true,
         autoCache: Boolean = true,
-    ): VodHtmlFetchResult {
-        val url = urlString.toHttpUrl()
-        val cacheKey = sha256("$urlString|${cookieHeader.orEmpty()}")
-        val cacheFile = File(htmlCacheFolder, cacheKey)
-
-        val cachedAgeMs = if (cacheFile.isFile) (System.currentTimeMillis() - cacheFile.lastModified()).coerceAtLeast(0L) else Long.MAX_VALUE
-        val cached = if (cacheFile.isFile && cachedAgeMs <= MAX_STALE_MS) {
-            runCatching { cacheFile.readText(Charsets.UTF_8) }.getOrNull()
-        } else {
-            null
-        }
-
-        if (!forceRefresh && !cached.isNullOrEmpty() && cachedAgeMs < cacheTtlMs) {
-            return VodHtmlFetchResult(html = cached, fromCache = true, latencyMs = 0L)
-        }
-
-        val startNs = System.nanoTime()
-        val fresh = try {
-            executeTextRequestCancellable(url, cookieHeader)
-        } catch (error: IOException) {
-            if (fallbackToStaleOnError && !cached.isNullOrEmpty()) {
-                return VodHtmlFetchResult(html = cached, fromCache = true, latencyMs = 0L)
-            }
-            throw error
-        }
-        val latencyMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs).coerceAtLeast(1L)
-
-        if (autoCache && !looksLikeChallengeOrErrorPage(fresh)) {
-            saveHtmlCache(cacheFile, fresh)
-        }
-        return VodHtmlFetchResult(html = fresh, fromCache = false, latencyMs = latencyMs)
-    }
+    ): VodHtmlFetchResult = fetchHtmlWithPolicy(
+        urlString = urlString,
+        forceRefresh = forceRefresh,
+        cookieHeader = cookieHeader,
+        fallbackToStaleOnError = fallbackToStaleOnError,
+        autoCache = autoCache,
+        executeFetch = { url, cookie -> executeTextRequestCancellable(url, cookie) },
+    )
 
     @Throws(IOException::class)
     private suspend fun executeTextRequestCancellable(originUrl: HttpUrl, cookieHeader: String?): String {
@@ -334,35 +306,11 @@ class VodHttpClient(
         }
         var target = originUrl
         repeat(5) {
-            val reqBuilder = Request.Builder()
-                .url(target)
-                .header("User-Agent", USER_AGENT)
-                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-                .header("Accept-Language", "zh-TW,zh;q=0.9,en;q=0.8")
-            if (!cookieHeader.isNullOrBlank()) {
-                reqBuilder.header("Cookie", cookieHeader)
+            val (text, next) = executeCallCancellable(buildTextRequest(target, cookieHeader)) { response ->
+                parseTextResponse(originUrl, target, response)
             }
-            val result = executeCallCancellable(reqBuilder.build()) { response ->
-                if (response.isRedirect) {
-                    val next = response.header("Location")?.let(target::resolve)
-                    if (next == null || !isSameSite(originUrl, next)) {
-                        throw IOException("Unsupported cross-site redirect")
-                    }
-                    null to next
-                } else {
-                    if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-                    val body = response.body ?: throw IOException("Empty response body")
-                    val source = body.source()
-                    if (source.request(MAX_PAGE_BYTES + 1)) {
-                        throw IOException("Response exceeds size limit")
-                    }
-                    val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
-                    source.readString(charset) to null
-                }
-            }
-            val text = result.first
             if (text != null) return text
-            target = result.second ?: throw IOException("Missing redirect location")
+            target = next ?: throw IOException("Missing redirect location")
         }
         throw IOException("Too many redirects")
     }

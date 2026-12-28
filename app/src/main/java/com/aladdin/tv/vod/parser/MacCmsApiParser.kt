@@ -8,6 +8,7 @@ import com.aladdin.tv.vod.model.VodRules
 import com.aladdin.tv.vod.model.VodSite
 import com.aladdin.tv.vod.model.VodSourceLine
 import com.aladdin.tv.vod.model.VodStats
+import com.aladdin.tv.vod.model.VodTitle
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
 import java.net.URLEncoder
@@ -128,7 +129,9 @@ object MacCmsApiParser {
 
     fun searchUrl(site: VodSite, keyword: String): String? {
         val map = siteMaps[site] ?: return null
-        val encoded = URLEncoder.encode(keyword.trim(), "UTF-8").replace("+", "%20")
+        // 多數 MacCMS API 僅以簡體索引，先轉簡體避免繁體搜尋回傳 0 筆（如非凡／光速／極速）
+        val normalized = VodTitle.toSimplifiedSearch(keyword.trim())
+        val encoded = URLEncoder.encode(normalized, "UTF-8").replace("+", "%20")
         return "${site.baseUrl}${map.apiPath}?ac=detail&wd=$encoded"
     }
 

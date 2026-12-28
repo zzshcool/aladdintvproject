@@ -1394,15 +1394,21 @@ object VodSiteParser {
     /**
      * 將 Android WebView TLS 憑證相容度高且起播穩定的線路排前；IK雲放後面但保留手動切換。
      */
-    private fun sourceLinePriority(name: String): Int = when {
+    internal fun sourceLinePriority(name: String): Int = when {
+        name.contains("m3u8", ignoreCase = true) -> 0
         name.contains("LZYun", ignoreCase = true) || name.contains("量子") -> 1
         name.contains("飛雲") || name.contains("FYun", ignoreCase = true) -> 2
         name.contains("極速") -> 3
         name.contains("L雲") -> 4
         name.contains("WYun", ignoreCase = true) || name.contains("無極") -> 5
         name.contains("光速") || name.contains("GYun", ignoreCase = true) -> 6
-        name.contains("飛快") || name.contains("藍光") || name.contains("非凡") -> 7
-        name.contains("XYun", ignoreCase = true) -> 8
+        name.contains("豪華") || name.contains("OK", ignoreCase = true) -> 7
+        name.contains("飛快") || name.contains("藍光") || name.contains("非凡") -> 8
+        name.contains("優質") || name.contains("索尼") -> 9
+        name.contains("XYun", ignoreCase = true) || name.contains("大洋") || name.contains("矽谷") -> 10
+        name.contains("亞太") || name.contains("亞東") || name.contains("閃電") -> 12
+        name.contains("南亞") -> 18
+        name.contains("速播") -> 40
         name.contains("IK", ignoreCase = true) -> 90
         else -> 25
     }

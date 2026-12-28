@@ -71,6 +71,7 @@ internal object VodTitle {
         "韩国" to "韓國", "日本" to "日本", "美国" to "美國", "泰国" to "泰國",
     )
     private val leadingMediaTags = setOf("电影", "综艺", "动漫", "动画", "纪录片", "短剧", "电视剧")
+    private val protectedBracketMarkers = Regex("""第[零〇一二三四五六七八九十两\d]+[季部]|(?:season|s)\s*\d+|电影|剧场版|特别篇|番外|外传|前传|续集""")
     private val xiShuoPrefix = Regex("""^(?:【戏说台湾】|\[戏说台湾\]|\(戏说台湾\)|戏说台湾\s*[:：\p{Pd}·之]?\s*)""")
     private val xiShuoDisplayPrefix = Regex("""^(?:【[戲戏][說说][臺台][灣湾]】|\[[戲戏][說说][臺台][灣湾]\]|\([戲戏][說说][臺台][灣湾]\)|[戲戏][說说][臺台][灣湾]\s*[:：\p{Pd}·之]?\s*)""")
     data class Identity(val key: String, val year: String, val version: String, val region: String)
@@ -78,21 +79,26 @@ internal object VodTitle {
     fun hasTraditionalChars(text: String): Boolean =
         text.any { ch -> fold[ch.code] != ch }
 
-    /** 僅供 UI 顯示層使用：以保守的一對一映射轉為繁體，避免改壞原始 title/URL 或歧義字。 */
-    fun toTraditionalDisplay(text: String): String {
+    private fun mapChars(text: String, table: CharArray): String {
         if (text.isEmpty()) return text
         var changed = false
         for (ch in text) {
-            if (toTrad[ch.code] != ch) {
+            if (table[ch.code] != ch) {
                 changed = true
                 break
             }
         }
         if (!changed) return text
         return buildString(text.length) {
-            for (ch in text) append(toTrad[ch.code])
+            for (ch in text) append(table[ch.code])
         }
     }
+
+    /** 供簡體片源／MacCMS API 搜尋使用：將繁體關鍵字轉為簡體以提升命中率。 */
+    fun toSimplifiedSearch(text: String): String = mapChars(text, fold)
+
+    /** 僅供 UI 顯示層使用：以保守的一對一映射轉為繁體，避免改壞原始 title/URL 或歧義字。 */
+    fun toTraditionalDisplay(text: String): String = mapChars(text, toTrad)
 
     fun seriesCollectionTitle(title: String): String? {
         val raw = Normalizer.normalize(title, Normalizer.Form.NFKC).lowercase().replace(webFormatting, "")
@@ -122,11 +128,11 @@ internal object VodTitle {
         return listOf(item.site.displayName, label, item.remark).filter { it.isNotBlank() }.joinToString(" · ")
     }
 
-    fun identify(item: VodItem): Identity {
-        val raw = Normalizer.normalize(item.title, Normalizer.Form.NFKC).lowercase()
+    private fun normalizeTitleCore(rawTitle: String): Identity {
+        val raw = Normalizer.normalize(rawTitle, Normalizer.Form.NFKC).lowercase()
             .replace(webFormatting, "")
-        val simplified = buildString { raw.forEach { append(fold[it.code]) } }
-        var year = yearTag.find(simplified)?.groupValues?.get(1).orEmpty()
+        val simplified = mapChars(raw, fold)
+        val year = yearTag.find(simplified)?.groupValues?.get(1).orEmpty()
         var region = ""
         var version = ""
         var name = brackets.replace(simplified) { match ->
@@ -157,7 +163,14 @@ internal object VodTitle {
             val n = numeral(it.groupValues[1].ifBlank { it.groupValues[3] }) ?: return@replace it.value
             if (it.groupValues[2] == "部") "第" + n + "部" else "第" + n + "季"
         }
-        var key = normalized.replace(spaces, "").replace(punctuation, "")
+        val key = normalized.replace(spaces, "").replace(punctuation, "")
+        return Identity(key, year, version, region)
+    }
+
+    fun identify(item: VodItem): Identity {
+        val core = normalizeTitleCore(item.title)
+        var key = core.key
+        var year = core.year
         val tail = trailingYear.find(key)
         if (tail != null && year.isEmpty() && (item.year.isBlank() || item.year == tail.value)) {
             year = tail.value
@@ -165,36 +178,34 @@ internal object VodTitle {
         }
         // Exact source alias only. Prefix matching would also collapse unrelated sequels.
         if (item.site == VodSite.AIGM_TV && key == "女帝之路") key = "女帝"
-        return Identity(key, year, version, region)
+        return Identity(key, year, core.version, core.region)
     }
 
     /** 將別名／原名轉為可比較的正規化 key；過短或純數字／泛用標籤回傳空字串。 */
     fun aliasKey(alias: String): String {
-        val raw = Normalizer.normalize(alias, Normalizer.Form.NFKC).lowercase()
-            .replace(webFormatting, "")
-        val simplified = buildString { raw.forEach { append(fold[it.code]) } }
-        var name = brackets.replace(simplified) { match ->
-            val tag = match.groupValues[1].trim()
-            when {
-                yearTag.matches(match.value) -> ""
-                tag in dramaTags || (tag in regionBracketTags && simplified.length > match.value.length) -> ""
-                tag in leadingMediaTags && match.range.first == 0 && simplified.length > match.value.length -> ""
-                (tag == "剧" || tag == "剧版") && match.range.first > 0 -> ""
-                edition.matches(tag) -> ""
-                else -> tag
-            }
-        }.trim()
-        while (true) {
-            val tail = suffix.find(name) ?: break
-            if (tail.range.first == 0) break
-            name = name.take(tail.range.first).trim()
-        }
-        val normalized = season.replace(name.replace(seasonSpace, "$1")) {
-            val n = numeral(it.groupValues[1].ifBlank { it.groupValues[3] }) ?: return@replace it.value
-            if (it.groupValues[2] == "部") "第" + n + "部" else "第" + n + "季"
-        }
-        val key = normalized.replace(spaces, "").replace(punctuation, "")
+        val key = normalizeTitleCore(alias).key
         if (key.length < 2 || key.all { it.isDigit() }) return ""
         return key
+    }
+
+    /** 若片名含非版次類括號副標題（如「2026 SBS 歌謠大戰 (30週年歌謠大戰)」），產出去括號主標題鍵供跨站別名比對。 */
+    fun strippedSubtitleKey(rawTitle: String): String {
+        val raw = Normalizer.normalize(rawTitle, Normalizer.Form.NFKC).lowercase().replace(webFormatting, "")
+        val simplified = mapChars(raw, fold)
+        var removed = false
+        val stripped = brackets.replace(simplified) { match ->
+            val tag = match.groupValues[1].trim()
+            if (protectedBracketMarkers.containsMatchIn(tag)) {
+                match.value
+            } else {
+                removed = true
+                " "
+            }
+        }.trim()
+        if (!removed) return ""
+        val strippedKey = normalizeTitleCore(stripped).key
+        val fullKey = normalizeTitleCore(rawTitle).key
+        if (strippedKey.length < 3 || strippedKey == fullKey || strippedKey.all { it.isDigit() }) return ""
+        return strippedKey
     }
 }

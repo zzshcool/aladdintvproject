@@ -47,6 +47,7 @@ internal class CatalogLoader(
     private var loadMoreJob: Job? = null
     private var remergeJob: Job? = null
     private val remergeScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val remergePending = java.util.concurrent.atomic.AtomicBoolean(false)
     private var nextPageUrls: List<Pair<VodSite, String>> = emptyList()
     private var filter: CatalogFilter? = null
     private var pinTopPending = false
@@ -73,6 +74,7 @@ internal class CatalogLoader(
         loadMoreJob?.cancel()
         remergeJob?.cancel()
         remergeScheduled.set(false)
+        remergePending.set(false)
         catalogJob = null
         loadMoreJob = null
         remergeJob = null
@@ -97,21 +99,30 @@ internal class CatalogLoader(
             if (nextPageUrls.isNotEmpty() && !isLoadingMore) {
                 loadMoreCatalog(allowDuringCatalogFinish = true)
             }
+        } else if (request.combine && (remergePending.compareAndSet(true, false) || catalogAdapter.currentCount() > 1)) {
+            schedulePosterRemerge()
         }
     }
 
     private fun schedulePosterRemerge() {
-        if (!remergeScheduled.compareAndSet(false, true)) return
+        if (!remergeScheduled.compareAndSet(false, true)) {
+            remergePending.set(true)
+            return
+        }
         remergeJob = lifecycleScope.launch(kotlinx.coroutines.Dispatchers.Main) {
             try {
                 kotlinx.coroutines.delay(600L)
                 val request = filter ?: return@launch
-                if (!request.combine || loading || isLoadingMore) return@launch
+                if (!request.combine) return@launch
+                if (loading || isLoadingMore) {
+                    remergePending.set(true)
+                    return@launch
+                }
                 val snapshot = catalogAdapter.submitted
                 if (snapshot.size <= 1) return@launch
                 val loadedMoreAtStart = hasLoadedMore
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    val deadline = android.os.SystemClock.elapsedRealtime() + 20L
+                    val deadline = android.os.SystemClock.elapsedRealtime() + 150L
                     for (card in snapshot) {
                         if (android.os.SystemClock.elapsedRealtime() >= deadline) break
                         imageLoader.restoreFingerprint(card.posterUrl)
@@ -137,6 +148,9 @@ internal class CatalogLoader(
                 binding.tvBrowseStatus.text = buildBrowseCountText(merged.size, emptyList())
             } finally {
                 remergeScheduled.set(false)
+                if (remergePending.compareAndSet(true, false) && filter?.combine == true && !loading && !isLoadingMore) {
+                    schedulePosterRemerge()
+                }
             }
         }
     }
@@ -397,6 +411,9 @@ internal class CatalogLoader(
                 )
                 binding.btnLoadMore.visibility = if (nextPageUrls.isNotEmpty()) View.VISIBLE else View.GONE
                 binding.tvBrowseStatus.text = buildBrowseCountText(catalogAdapter.currentCount(), page.failedSites)
+                if (request.combine && remergePending.compareAndSet(true, false)) {
+                    schedulePosterRemerge()
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

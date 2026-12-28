@@ -153,6 +153,7 @@ class VodBrowser : AppCompatActivity() {
     private val triedDetails = mutableSetOf<String>()
     private var fallbackJob: Job? = null
     private var playbackConfirmed = false
+    private var playSourceStartNs = 0L
     private val selectedEpisode get() = currentPlayingEpisode?.let { episodeCatalog?.find(it.playUrl, it.title)?.episode }
     private var otherDetailsJob: Job? = null
     private var pendingPlayJob: Job? = null
@@ -253,7 +254,7 @@ class VodBrowser : AppCompatActivity() {
         SystemUiUtils.hideSystemBars(window)
 
         imageLoader = VodImageLoader(httpClient, cacheDir, lifecycleScope)
-        repository.applyCachePolicy(httpClient, imageLoader)
+        applySavedCachePolicy()
         playerController = VodWebPlayerController(
             context = this,
             webHost = binding.playerWebHost,
@@ -275,8 +276,8 @@ class VodBrowser : AppCompatActivity() {
                 }
             },
             onRetry = { showPlayerStatusPill("播放停滯，正在重新載入…") },
-            onSourceStalled = { reason ->
-                handleSourceStalled(reason)
+            onSourceStalled = {
+                handleSourceStalled()
             },
             onPlaybackUnconfirmed = {
                 if (screenMode == ScreenMode.PLAYER && !isNativePlayerActive) {
@@ -364,7 +365,7 @@ class VodBrowser : AppCompatActivity() {
             showManagedDialog = { showManagedDialog(it) },
             onApplyThemeMode = { applyThemeModeDelegate(it) },
             onCachePolicyChanged = {
-                repository.applyCachePolicy(httpClient, imageLoader)
+                applySavedCachePolicy()
                 lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
                     httpClient.pruneNow()
                     imageLoader.pruneNow()
@@ -1643,7 +1644,13 @@ class VodBrowser : AppCompatActivity() {
         binding.tvDetailRemark.text = activeItem.remark
         binding.tvDetailRemark.visibility = if (activeItem.remark.isNotBlank()) View.VISIBLE else View.GONE
         binding.tvDetailSynopsis.text = ""
-        imageLoader.load(binding.ivDetailPoster, activeItem.posterUrl, referer = activeItem.site.baseUrl + "/")
+        val detailPosterFallbacks = collectPosterFallbacks(excludeUrl = activeItem.posterUrl)
+        imageLoader.load(
+            binding.ivDetailPoster,
+            activeItem.posterUrl,
+            referer = activeItem.site.baseUrl + "/",
+            fallbackUrls = detailPosterFallbacks,
+        )
 
         detailJob?.cancel()
         loadOtherEpisodes()
@@ -1670,7 +1677,14 @@ class VodBrowser : AppCompatActivity() {
                     binding.btnDetailRetry.visibility = View.GONE
                 }
                 val detail = try {
-                    repository.loadDetail(item, forceRefresh = forceRefresh)
+                    if (!hasRenderedCached && currentDetailSiteGroup.size > 1) {
+                        // 主站無快取且有多個來源時限時 4.5 秒，逾時立刻優先採用已載入的備援站
+                        withTimeoutOrNull(4500L) {
+                            repository.loadDetail(item, forceRefresh = forceRefresh)
+                        } ?: throw java.net.SocketTimeoutException("Detail primary timeout")
+                    } else {
+                        repository.loadDetail(item, forceRefresh = forceRefresh)
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -1678,16 +1692,10 @@ class VodBrowser : AppCompatActivity() {
                         if (resume != null && screenMode == ScreenMode.DETAIL) resumeHistory(resume)
                         return@launch
                     }
-                    withTimeoutOrNull(8000L) {
-                        loadingSources.first { it == 0 || otherDetails.isNotEmpty() }
-                    }
-                    otherDetails.firstOrNull() ?: throw e
+                    waitForOtherDetail() ?: throw e
                 }
                 val resolvedDetail = if (detail.sourceLines.isEmpty() && !hasRenderedCached) {
-                    withTimeoutOrNull(8000L) {
-                        loadingSources.first { it == 0 || otherDetails.isNotEmpty() }
-                    }
-                    otherDetails.firstOrNull() ?: detail
+                    waitForOtherDetail() ?: detail
                 } else {
                     detail
                 }
@@ -1817,8 +1825,17 @@ class VodBrowser : AppCompatActivity() {
             binding.tvDetailRemark.visibility = View.GONE
         }
         binding.tvDetailSynopsis.text = VodTitle.toTraditionalDisplay(detail.synopsis).ifBlank { "無簡介資料" }
-        if (detail.posterUrl.isNotBlank()) {
-            imageLoader.load(binding.ivDetailPoster, detail.posterUrl, referer = detail.site.baseUrl + "/")
+        val resolvedPosterUrl = detail.posterUrl.ifBlank {
+            currentDetailSiteGroup.firstOrNull { it.posterUrl.isNotBlank() }?.posterUrl
+                ?: otherDetails.firstOrNull { it.posterUrl.isNotBlank() }?.posterUrl.orEmpty()
+        }
+        if (resolvedPosterUrl.isNotBlank()) {
+            imageLoader.load(
+                binding.ivDetailPoster,
+                resolvedPosterUrl,
+                referer = detail.site.baseUrl + "/",
+                fallbackUrls = collectPosterFallbacks(excludeUrl = resolvedPosterUrl, includeOtherDetails = true),
+            )
         }
 
         val history = detailHistory(detail)
@@ -2219,7 +2236,7 @@ class VodBrowser : AppCompatActivity() {
         val activeSource = initialSources.getOrNull(preferredIdx) ?: return
         recovery.start(initialSources, preferredIdx, detail.site.id)
 
-        updatePlayerHeader(detail, episode, activeSource)
+        updatePlayerHeader(detail, episode)
         updatePrevNextButtons()
         playerSourceAdapter.submit(initialSources, preferredIdx)
 
@@ -2250,7 +2267,7 @@ class VodBrowser : AppCompatActivity() {
                 if (dynamicSources.isNotEmpty()) {
                     recovery.start(dynamicSources, 0, detail.site.id)
                     playerSourceAdapter.submit(dynamicSources, 0)
-                    updatePlayerHeader(detail, episode, dynamicSources[0])
+                    updatePlayerHeader(detail, episode)
                     showPlayerStatusPill("正在載入 ${getString(R.string.vod_line_numbered, 1)} (1/${dynamicSources.size})…")
                     playSourceWithDualEngine(detail.site, dynamicSources[0], resumeSec, forceWebView = false)
                 } else {
@@ -2304,8 +2321,9 @@ class VodBrowser : AppCompatActivity() {
         releaseForSwitch()
         playSourcesJob?.cancel()
         recovery.select(index, automatic = isAutoFallback)
+        playSourceStartNs = System.nanoTime()
         playerSourceAdapter.submit(currentPlaySources, index)
-        updatePlayerHeader(detail, episode, source)
+        updatePlayerHeader(detail, episode)
         val lineName = getString(R.string.vod_line_numbered, index + 1)
         val statusMsg = if (isAutoFallback) {
             "自動切換至$lineName (${index + 1}/${currentPlaySources.size})…"
@@ -2443,19 +2461,23 @@ class VodBrowser : AppCompatActivity() {
             startWebViewEngine(detail.site, source, currentResumeSec, enableSniffing = false)
             return
         }
-        handleSourceStalled(reason)
+        handleSourceStalled()
     }
 
 
     private fun refreshCurrentPlayerHeader() {
         val detail = playingDetail ?: return
         val episode = currentPlayingEpisode ?: return
-        val source = currentActiveSource ?: currentPlaySources.getOrNull(currentPlaySourceIndex) ?: return
-        updatePlayerHeader(detail, episode, source)
+        updatePlayerHeader(detail, episode)
     }
 
-    private fun handleSourceStalled(reason: String) {
+    private fun handleSourceStalled() {
         if (screenMode != ScreenMode.PLAYER || recovery.exhausted || episodeEnded) return
+        val stalledDetail = playingDetail
+        val stalledSource = currentActiveSource ?: currentPlaySources.getOrNull(currentPlaySourceIndex)
+        if (stalledDetail != null && stalledSource != null) {
+            repository.healthMonitor.recordLineFailure(stalledDetail.site, stalledSource.label)
+        }
         recovery.record(false)
         val nextIndex = recovery.nextIndex()
         if (nextIndex != null) {
@@ -2603,7 +2625,47 @@ class VodBrowser : AppCompatActivity() {
         }
     }
 
-    private fun updatePlayerHeader(detail: VodDetail, episode: VodEpisode, source: VodPlaySource) {
+    private fun applySavedCachePolicy() {
+        val profile = repository.getCacheProfile()
+        val ttlMode = repository.getCacheTtlMode()
+        httpClient.updateCachePolicy(cacheTtlMs = ttlMode.ttlMs, maxCacheBytes = profile.pageBytes)
+        imageLoader.updateDiskPolicy(
+            maxBytes = profile.posterBytes,
+            maxAgeMs = profile.retentionDays * 24L * 60L * 60L * 1000L,
+            indexLimit = profile.indexLimit,
+        )
+    }
+
+    private fun collectPosterFallbacks(
+        excludeUrl: String,
+        includeOtherDetails: Boolean = false,
+    ): List<Pair<String, String?>> {
+        val candidates = buildList {
+            for (item in currentDetailSiteGroup) {
+                add(item.posterUrl to (item.site.baseUrl + "/"))
+            }
+            if (includeOtherDetails) {
+                for (detail in otherDetails) {
+                    add(detail.posterUrl to (detail.site.baseUrl + "/"))
+                }
+            }
+        }
+        return candidates
+            .filter { it.first.isNotBlank() && it.first != excludeUrl }
+            .distinctBy { it.first }
+            .take(2)
+    }
+
+    private suspend fun waitForOtherDetail(timeoutMs: Long = 4000L): VodDetail? {
+        if (otherDetails.isEmpty()) {
+            withTimeoutOrNull(timeoutMs) {
+                loadingSources.first { it == 0 || otherDetails.isNotEmpty() }
+            }
+        }
+        return otherDetails.firstOrNull()
+    }
+
+    private fun updatePlayerHeader(detail: VodDetail, episode: VodEpisode) {
         binding.tvPlayerTitle.text = getString(R.string.tv_pair, detail.title, episode.title)
         val lineLabel = getString(R.string.vod_line_numbered, currentPlaySourceIndex + 1)
         val sourceCountHint = if (currentPlaySources.size > 1) {
@@ -2944,6 +3006,12 @@ class VodBrowser : AppCompatActivity() {
         val source = currentActiveSource ?: return
         playbackConfirmed = true
         recovery.record(true)
+        val startupMs = if (playSourceStartNs > 0L) {
+            ((System.nanoTime() - playSourceStartNs) / 1_000_000L).coerceAtLeast(1L)
+        } else {
+            1000L
+        }
+        repository.healthMonitor.recordLineSuccess(detail.site, source.label, startupMs)
         saveWatchHistory(detail, episode, source)
     }
 

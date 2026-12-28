@@ -9,6 +9,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 
 enum class VodSiteHealthStatus(val id: String) {
@@ -41,28 +42,50 @@ data class VodSiteHealthRecord(
         cooldownUntilMs > nowMs
 }
 
+data class VodLineHealthRecord(
+    val siteId: String,
+    val lineKey: String,
+    val successCount: Int = 0,
+    val failureCount: Int = 0,
+    val consecutiveFailures: Int = 0,
+    val avgLatencyMs: Long = 0L,
+    val lastSuccessAt: Long = 0L,
+    val lastFailedAt: Long = 0L,
+)
+
 /**
- * 追蹤各片源站點的即時可用性、連線延遲、HTTP 失效與 HTML 改版（解析為 0 筆）狀態，
- * 並提供自動熔斷冷卻，避免單一故障站點反覆拖慢整頁載入。
+ * 追蹤各片源站點與個別播放線路的即時可用性、起播延遲、HTTP 失效與 HTML 改版狀態，
+ * 並提供自動熔斷冷卻與線路動態排序依據。
  */
 class VodSiteHealthMonitor(context: Context) {
 
     companion object {
         private const val PREFS_NAME = "aladdin_vod_prefs"
         private const val HEALTH_KEY = "site_health_v1"
+        private const val LINE_HEALTH_KEY = "line_health_v1"
+        private const val MAX_LINE_RECORDS = 200
+        private const val LINE_FAILURE_DECAY_MS = 6L * 60L * 60L * 1000L
         private const val CIRCUIT_BREAKER_THRESHOLD = 3
         private const val CIRCUIT_BREAKER_COOLDOWN_MS = 10L * 60L * 1000L
         private const val MIN_HTML_BYTES_FOR_DRIFT = 1500
         private const val PERSIST_THROTTLE_MS = 3000L
+        private val LINE_KEY_NOISE = Regex("""[\s()\[\]【】]+""")
     }
 
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val records = ConcurrentHashMap<VodSite, VodSiteHealthRecord>()
+    private val lineRecords = HashMap<String, VodLineHealthRecord>()
+    private val lineLock = Any()
     private val lastPersistAtMs = AtomicLong(0L)
+    private val lastLinePersistAtMs = AtomicLong(0L)
+    private val persistExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "vod-health-persist").apply { isDaemon = true }
+    }
 
     init {
         loadFromPrefs()
+        loadLineHealthFromPrefs()
     }
 
     @Suppress("DEPRECATION")
@@ -302,24 +325,162 @@ class VodSiteHealthMonitor(context: Context) {
             return
         }
         lastPersistAtMs.set(now)
-        val array = JSONArray()
-        for (site in VodSite.entries) {
-            val r = records[site] ?: continue
-            array.put(
-                JSONObject().apply {
-                    put("siteId", r.site.id)
-                    put("status", r.status.id)
-                    put("lastCheckedAt", r.lastCheckedAt)
-                    put("lastSuccessAt", r.lastSuccessAt)
-                    put("latencyMs", r.latencyMs)
-                    put("itemCount", r.itemCount)
-                    put("consecutiveFailures", r.consecutiveFailures)
-                    put("cooldownUntilMs", r.cooldownUntilMs)
-                    put("detailMessage", r.detailMessage)
-                    put("sampleUrl", r.sampleUrl)
-                }
+        val snapshot = VodSite.entries.mapNotNull { records[it] }
+        persistExecutor.execute {
+            val array = JSONArray()
+            for (r in snapshot) {
+                array.put(
+                    JSONObject().apply {
+                        put("siteId", r.site.id)
+                        put("status", r.status.id)
+                        put("lastCheckedAt", r.lastCheckedAt)
+                        put("lastSuccessAt", r.lastSuccessAt)
+                        put("latencyMs", r.latencyMs)
+                        put("itemCount", r.itemCount)
+                        put("consecutiveFailures", r.consecutiveFailures)
+                        put("cooldownUntilMs", r.cooldownUntilMs)
+                        put("detailMessage", r.detailMessage)
+                        put("sampleUrl", r.sampleUrl)
+                    }
+                )
+            }
+            prefs.edit().putString(HEALTH_KEY, array.toString()).apply()
+        }
+    }
+
+    private fun normalizeLineKey(lineName: String): String {
+        val cleaned = lineName.substringAfter("·", lineName)
+            .lowercase()
+            .replace(LINE_KEY_NOISE, "")
+            .trim()
+        return cleaned.ifEmpty { "default" }
+    }
+
+    fun recordLineSuccess(site: VodSite, lineName: String, startupLatencyMs: Long) {
+        val key = normalizeLineKey(lineName)
+        val mapKey = "${site.id}|$key"
+        val now = System.currentTimeMillis()
+        val clampedLatency = startupLatencyMs.coerceIn(1L, 30_000L)
+        synchronized(lineLock) {
+            val prev = lineRecords[mapKey]
+            val newAvg = if (prev == null || prev.avgLatencyMs <= 0L) {
+                clampedLatency
+            } else {
+                ((prev.avgLatencyMs * 3L) + clampedLatency) / 4L
+            }
+            lineRecords[mapKey] = VodLineHealthRecord(
+                siteId = site.id,
+                lineKey = key,
+                successCount = (prev?.successCount ?: 0) + 1,
+                failureCount = prev?.failureCount ?: 0,
+                consecutiveFailures = 0,
+                avgLatencyMs = newAvg,
+                lastSuccessAt = now,
+                lastFailedAt = prev?.lastFailedAt ?: 0L,
             )
         }
-        prefs.edit().putString(HEALTH_KEY, array.toString()).apply()
+        persistLineHealthToPrefs()
+    }
+
+    fun recordLineFailure(site: VodSite, lineName: String) {
+        val key = normalizeLineKey(lineName)
+        val mapKey = "${site.id}|$key"
+        val now = System.currentTimeMillis()
+        synchronized(lineLock) {
+            val prev = lineRecords[mapKey]
+            lineRecords[mapKey] = VodLineHealthRecord(
+                siteId = site.id,
+                lineKey = key,
+                successCount = prev?.successCount ?: 0,
+                failureCount = (prev?.failureCount ?: 0) + 1,
+                consecutiveFailures = (prev?.consecutiveFailures ?: 0) + 1,
+                avgLatencyMs = prev?.avgLatencyMs ?: 0L,
+                lastSuccessAt = prev?.lastSuccessAt ?: 0L,
+                lastFailedAt = now,
+            )
+        }
+        persistLineHealthToPrefs()
+    }
+
+    /** 回傳線路實測穩定度調整分數（正值較穩優先，負值較不穩往後排）。 */
+    fun lineScoreAdjustment(site: VodSite, lineName: String, nowMs: Long = System.currentTimeMillis()): Int {
+        val key = normalizeLineKey(lineName)
+        val rec = synchronized(lineLock) { lineRecords["${site.id}|$key"] } ?: return 0
+        var score = 0
+        val effectiveFails = if (rec.consecutiveFailures > 0 && nowMs - rec.lastFailedAt >= LINE_FAILURE_DECAY_MS) {
+            rec.consecutiveFailures / 2
+        } else {
+            rec.consecutiveFailures
+        }
+        score -= when {
+            effectiveFails >= 3 -> 140
+            effectiveFails == 2 -> 80
+            effectiveFails == 1 -> 20
+            else -> 0
+        }
+        score += ((rec.successCount - rec.failureCount) * 4).coerceIn(-25, 25)
+        score += when {
+            rec.avgLatencyMs in 1..2500 -> 10
+            rec.avgLatencyMs > 6000 -> -10
+            else -> 0
+        }
+        return score
+    }
+
+    private fun loadLineHealthFromPrefs() {
+        val raw = prefs.getString(LINE_HEALTH_KEY, null) ?: return
+        val array = runCatching { JSONArray(raw) }.getOrNull() ?: return
+        synchronized(lineLock) {
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val siteId = obj.optString("siteId", "")
+                val lineKey = obj.optString("lineKey", "")
+                if (siteId.isEmpty() || lineKey.isEmpty()) continue
+                lineRecords["$siteId|$lineKey"] = VodLineHealthRecord(
+                    siteId = siteId,
+                    lineKey = lineKey,
+                    successCount = obj.optInt("successCount", 0),
+                    failureCount = obj.optInt("failureCount", 0),
+                    consecutiveFailures = obj.optInt("consecutiveFailures", 0),
+                    avgLatencyMs = obj.optLong("avgLatencyMs", 0L),
+                    lastSuccessAt = obj.optLong("lastSuccessAt", 0L),
+                    lastFailedAt = obj.optLong("lastFailedAt", 0L),
+                )
+            }
+        }
+    }
+
+    private fun persistLineHealthToPrefs() {
+        val now = System.currentTimeMillis()
+        if (now - lastLinePersistAtMs.get() < PERSIST_THROTTLE_MS) return
+        lastLinePersistAtMs.set(now)
+        persistExecutor.execute {
+            val trimmed = synchronized(lineLock) {
+                val sorted = lineRecords.values
+                    .sortedByDescending { maxOf(it.lastSuccessAt, it.lastFailedAt) }
+                    .take(MAX_LINE_RECORDS)
+                if (lineRecords.size > MAX_LINE_RECORDS) {
+                    val keepKeys = sorted.mapTo(HashSet()) { "${it.siteId}|${it.lineKey}" }
+                    lineRecords.keys.retainAll(keepKeys)
+                }
+                sorted
+            }
+            val array = JSONArray()
+            for (r in trimmed) {
+                array.put(
+                    JSONObject().apply {
+                        put("siteId", r.siteId)
+                        put("lineKey", r.lineKey)
+                        put("successCount", r.successCount)
+                        put("failureCount", r.failureCount)
+                        put("consecutiveFailures", r.consecutiveFailures)
+                        put("avgLatencyMs", r.avgLatencyMs)
+                        put("lastSuccessAt", r.lastSuccessAt)
+                        put("lastFailedAt", r.lastFailedAt)
+                    }
+                )
+            }
+            prefs.edit().putString(LINE_HEALTH_KEY, array.toString()).apply()
+        }
     }
 }
