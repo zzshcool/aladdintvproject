@@ -65,8 +65,8 @@ data class VodPlaybackSnapshot(
 }
 
 /**
- * 專責管理八大隨選站點的 WebView 播放器：
- * - 支援 tw.dramaq.io / dramasq.net.tw / dramasq.io / gimytw.cc / aigm.tv / dramasq.com.tr / dramaq.xyz / chinaq.net
+ * 專責管理各隨選站點的 WebView 播放器：
+ * - 支援網頁型片源與 MacCMS API 網頁保底播放器
  * - 劇院全螢幕樣式隔離、同源 iframe 穿透自動起播（Aliplayer / DPlayer / ArtPlayer）
  * - MacCMS 系站點改以 Cookie 傳遞 sid 並去除 fragment 避免重整迴圈
  * - dramaq.xyz / dramasq.io 強制改用 Hls.js 並清除重複掛載的 video 節點，切源免重整網頁
@@ -1087,6 +1087,8 @@ class VodWebPlayerController(
                 VodSite.GIMY_TV -> ".embed-responsive"
                 VodSite.AIGM_TV -> "#player-frame, .player-frame"
                 VodSite.DRAMAQ_XYZ -> "#video-wrap"
+                VodSite.GIMY_AI_TW, VodSite.XIAOYA_777 -> ".embed-responsive, #player, #playleft, .stui-player__video"
+                else -> "#player, #dplayer, .dplayer, video"
             }
         }
 
@@ -1803,6 +1805,9 @@ class VodWebPlayerController(
             VodSite.DRAMASQ_TR -> host != "dramasq.com.tr"
             VodSite.DRAMAQ_XYZ -> host != "dramaq.xyz"
             VodSite.CHINAQ_NET -> host != "chinaq.net" && host != "chinaq.fun"
+            VodSite.GIMY_AI_TW -> host != "gimyai.tw"
+            VodSite.XIAOYA_777 -> host != "777tv.ai" && host != "play.777tv.ai"
+            else -> host != site.primaryHost.removePrefix("www.").lowercase()
         }
     }
 }

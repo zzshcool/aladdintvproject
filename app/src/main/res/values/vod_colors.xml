@@ -13,7 +13,7 @@
     <color name="vod_divider">#DCE2EE</color>
     <color name="vod_divider_subtle">#E4E9F3</color>
     <color name="vod_accent">#D48E15</color>
-    <color name="vod_on_accent">#FFFFFF</color>
+    <color name="vod_on_accent">#243044</color>
     <color name="vod_text_primary">#141923</color>
     <color name="vod_text_card">#1A202C</color>
     <color name="vod_text_secondary">#556075</color>

@@ -29,30 +29,52 @@ class VodImageLoader(
     private val scope: CoroutineScope,
 ) {
     private val diskFolder = File(cacheDir, "vod-posters")
-    private val maxDiskBytes = 150L * 1024 * 1024
-    private val maxDiskAgeMs = 14L * 24L * 60L * 60L * 1000L
+    @Volatile private var maxDiskBytes = 300L * 1024 * 1024
+    @Volatile private var maxDiskAgeMs = 30L * 24L * 60L * 60L * 1000L
+
+    fun updateDiskPolicy(maxBytes: Long, maxAgeMs: Long, indexLimit: Int) {
+        maxDiskBytes = maxBytes.coerceAtLeast(32L * 1024 * 1024)
+        maxDiskAgeMs = maxAgeMs.coerceAtLeast(24L * 60L * 60L * 1000L)
+        val safeLimit = indexLimit.coerceIn(512, 8192)
+        fingerprints.resize(safeLimit)
+        thumbnails.resize(safeLimit)
+    }
+
+    fun pruneNow() {
+        pruneDiskCache()
+    }
     private val touchIntervalMs = 6L * 60L * 60L * 1000L
     private val writesSincePrune = AtomicInteger(0)
     private val lockStripes = Array(64) { Any() }
     private val posterSlots = Semaphore(if (Runtime.getRuntime().maxMemory() <= 128L * 1024 * 1024) 3 else 6)
-    private val fingerprints = LruCache<String, Long>(2048)
+    private val fingerprints = LruCache<String, Long>(4096)
+    private val thumbnails = LruCache<String, ByteArray>(4096)
     internal fun fingerprint(url: String): Long? = fingerprints.get(url)
+    internal fun thumbnail(url: String): ByteArray? = thumbnails.get(url)
+    internal var onFingerprintUpdated: (() -> Unit)? = null
 
-    // IO only. Never initiate a download or populate the display bitmap cache here.
+    // IO only. 僅讀取已產生的雜湊與縮圖 sidecar，不在切頁路徑解碼原圖避免卡頓
     internal fun restoreFingerprint(url: String) {
-        if (url.isBlank() || fingerprint(url) != null) return
+        if (url.isBlank()) return
+        val needHash = fingerprint(url) == null
+        val needThumb = thumbnail(url) == null
+        if (!needHash && !needThumb) return
         val file = File(diskFolder, sha256(url))
-        val sidecar = File(diskFolder, file.name + ".dh1")
         if (!file.isFile) return
-        runCatching<Unit> {
+        if (needHash) {
+            val sidecar = File(diskFolder, file.name + ".dh1")
             if (sidecar.length() == 8L) {
-                fingerprints.put(url, java.io.DataInputStream(sidecar.inputStream()).use { it.readLong() })
-            } else if (file.length() in 1..2_000_000L) {
-                val thumbnail = decodeSampledBitmap(file.readBytes(), 144, 192) ?: return
-                try {
-                    rememberFingerprint(url, file, thumbnail, false)
-                } finally {
-                    thumbnail.recycle()
+                runCatching<Unit> {
+                    fingerprints.put(url, java.io.DataInputStream(sidecar.inputStream()).use { it.readLong() })
+                }
+            }
+        }
+        if (needThumb) {
+            val thumbFile = File(diskFolder, file.name + ".th1")
+            if (thumbFile.length() == PosterHash.THUMB_BYTES.toLong()) {
+                runCatching<Unit> {
+                    val bytes = thumbFile.readBytes()
+                    if (bytes.size == PosterHash.THUMB_BYTES) thumbnails.put(url, bytes)
                 }
             }
         }
@@ -66,27 +88,53 @@ class VodImageLoader(
 
     private fun rememberFingerprint(url: String, file: File, bitmap: Bitmap, downloaded: Boolean) {
         val sidecar = File(diskFolder, file.name + ".dh1")
+        val thumbFile = File(diskFolder, file.name + ".th1")
         fingerprints.remove(url)
+        thumbnails.remove(url)
         runCatching {
-            if (downloaded) sidecar.delete()
+            if (downloaded) {
+                sidecar.delete()
+                thumbFile.delete()
+            }
             if (bitmap.width < 72 || bitmap.height < 72) return
-            val saved = if (!downloaded && sidecar.length() == 8L)
+            val savedHash = if (!downloaded && sidecar.length() == 8L)
                 java.io.DataInputStream(sidecar.inputStream()).use { it.readLong() } else null
-            val hash = saved ?: run {
+            val savedThumb = if (!downloaded && thumbFile.length() == PosterHash.THUMB_BYTES.toLong())
+                thumbFile.readBytes().takeIf { it.size == PosterHash.THUMB_BYTES } else null
+            var computedThumb: ByteArray? = savedThumb
+            val hash = if (savedHash != null && savedThumb != null) {
+                savedHash
+            } else {
                 // Progressive downsampling reduces aliasing between different poster resolutions.
                 var scaled = bitmap
                 for (width in intArrayOf(72, 36, 18, 9)) {
-                    val next = Bitmap.createScaledBitmap(scaled, width, width * 8 / 9, true)
+                    val height = width * 8 / 9
+                    val next = Bitmap.createScaledBitmap(scaled, width, height, true)
                     if (scaled !== bitmap && scaled !== next) scaled.recycle()
                     scaled = next
+                    if (width == PosterHash.THUMB_WIDTH && height == PosterHash.THUMB_HEIGHT && computedThumb == null) {
+                        val px18 = IntArray(PosterHash.THUMB_BYTES)
+                        scaled.getPixels(px18, 0, PosterHash.THUMB_WIDTH, 0, 0, PosterHash.THUMB_WIDTH, PosterHash.THUMB_HEIGHT)
+                        computedThumb = PosterHash.grayThumbnail(px18)
+                    }
                 }
                 val pixels = IntArray(72)
                 scaled.getPixels(pixels, 0, 9, 0, 0, 9, 8)
                 scaled.recycle()
-                PosterHash.compute(pixels)
+                savedHash ?: PosterHash.compute(pixels)
             } ?: return
             fingerprints.put(url, hash)
-            if (saved == null && file.isFile) java.io.DataOutputStream(sidecar.outputStream()).use { it.writeLong(hash) }
+            computedThumb?.let { thumbnails.put(url, it) }
+            val wroteNew = (savedHash == null || savedThumb == null)
+            if (savedHash == null && file.isFile) {
+                java.io.DataOutputStream(sidecar.outputStream()).use { it.writeLong(hash) }
+            }
+            if (savedThumb == null && computedThumb != null && file.isFile) {
+                thumbFile.writeBytes(computedThumb)
+            }
+            if (wroteNew) {
+                onFingerprintUpdated?.invoke()
+            }
         }
     }
 
@@ -95,7 +143,7 @@ class VodImageLoader(
 
     private val memoryCache: LruCache<String, Bitmap> = run {
         val maxKb = (Runtime.getRuntime().maxMemory() / 1024L).toInt()
-        val cacheKb = (maxKb / 10).coerceIn(4096, 20480)
+        val cacheKb = (maxKb / 6).coerceIn(6144, 32768)
         object : LruCache<String, Bitmap>(cacheKb) {
             override fun sizeOf(key: String, value: Bitmap): Int =
                 (value.byteCount / 1024).coerceAtLeast(1)
@@ -134,61 +182,82 @@ class VodImageLoader(
         imageView.animate().cancel()
         imageView.setImageDrawable(null)
         val job = scope.launch {
-            val bitmap = posterSlots.withPermit {
-                withContext(Dispatchers.IO) {
-                    loadBitmapInternal(url, referer, targetWidthPx, targetHeightPx)
-                }
+            val result = withContext(Dispatchers.IO) {
+                // 磁碟快取命中不需等待網路下載名額與下載鎖，切頁時可即時呈現
+                loadBitmapFromDisk(url, targetWidthPx, targetHeightPx)
+            } ?: posterSlots.withPermit {
+                loadBitmapFromNetwork(url, referer, targetWidthPx, targetHeightPx)
             }
+            val bitmap = result?.first
+            val fromNetwork = result?.second == true
             if (imageView.getTag(R.id.vod_tag_image_url) == url && bitmap != null && !bitmap.isRecycled) {
-                imageView.alpha = 0.25f
                 imageView.setImageBitmap(bitmap)
-                imageView.animate().alpha(1f).setDuration(120L).start()
+                if (fromNetwork) {
+                    imageView.alpha = 0.35f
+                    imageView.animate().alpha(1f).setDuration(90L).start()
+                } else {
+                    imageView.alpha = 1f
+                }
             }
         }
         imageView.setTag(R.id.vod_tag_image_job, job)
     }
 
-    private fun loadBitmapInternal(
+    private fun loadBitmapFromDisk(
+        url: String,
+        reqWidth: Int,
+        reqHeight: Int,
+    ): Pair<Bitmap, Boolean>? {
+        memoryCache.get(url)?.takeIf { !it.isRecycled }?.let { return it to false }
+        val key = sha256(url)
+        val lock = lockFor(key)
+        val file = File(diskFolder, key)
+        val diskBytes = synchronized(lock) {
+            memoryCache.get(url)?.takeIf { !it.isRecycled }?.let { return it to false }
+            if (!file.isFile || file.length() <= 0L) return null
+            val now = System.currentTimeMillis()
+            if (now - file.lastModified() >= touchIntervalMs) {
+                runCatching { file.setLastModified(now) }
+                val sidecar = File(diskFolder, file.name + ".dh1")
+                if (sidecar.isFile) runCatching { sidecar.setLastModified(now) }
+            }
+            runCatching { file.readBytes() }.getOrNull()
+        } ?: return null
+
+        val cachedBitmap = decodeSampledBitmap(diskBytes, reqWidth, reqHeight)
+        if (cachedBitmap != null) {
+            synchronized(lock) { remember(url, file, cachedBitmap, false) }
+            return cachedBitmap to false
+        }
+        // 磁碟快取若為舊版寫入的損壞檔或錯誤頁，立即清除並改走網路重抓
+        synchronized(lock) { runCatching { file.delete() } }
+        return null
+    }
+
+    private suspend fun loadBitmapFromNetwork(
         url: String,
         referer: String?,
         reqWidth: Int,
         reqHeight: Int,
-    ): Bitmap? {
-        memoryCache.get(url)?.takeIf { !it.isRecycled }?.let { return it }
-
-        val key = sha256(url)
-        val lock = lockFor(key)
-        return synchronized(lock) {
-            memoryCache.get(url)?.takeIf { !it.isRecycled }?.let { return@synchronized it }
-
+    ): Pair<Bitmap, Boolean>? {
+        memoryCache.get(url)?.takeIf { !it.isRecycled }?.let { return it to false }
+        val fetched = try {
+            httpClient.fetchBytesCancellable(url, referer)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
+        return withContext(Dispatchers.IO) {
+            val bitmap = decodeSampledBitmap(fetched, reqWidth, reqHeight) ?: return@withContext null
+            val key = sha256(url)
+            val lock = lockFor(key)
             val file = File(diskFolder, key)
-            val diskBytes = if (file.isFile && file.length() > 0L) {
-                val now = System.currentTimeMillis()
-                if (now - file.lastModified() >= touchIntervalMs) {
-                    runCatching { file.setLastModified(now) }
-                    val sidecar = File(diskFolder, file.name + ".dh1")
-                    if (sidecar.isFile) runCatching { sidecar.setLastModified(now) }
-                }
-                runCatching { file.readBytes() }.getOrNull()
-            } else {
-                null
+            synchronized(lock) {
+                saveToDisk(file, fetched)
+                remember(url, file, bitmap, true)
             }
-            if (diskBytes != null) {
-                val cachedBitmap = decodeSampledBitmap(diskBytes, reqWidth, reqHeight)
-                if (cachedBitmap != null) {
-                    remember(url, file, cachedBitmap, false)
-                    return@synchronized cachedBitmap
-                }
-                // 磁碟快取若為舊版寫入的損壞檔或錯誤頁，立即清除並重抓
-                runCatching { file.delete() }
-            }
-
-            val fetched = runCatching { httpClient.fetchBytes(url, referer) }.getOrNull()
-                ?: return@synchronized null
-            val bitmap = decodeSampledBitmap(fetched, reqWidth, reqHeight) ?: return@synchronized null
-            saveToDisk(file, fetched)
-            remember(url, file, bitmap, true)
-            bitmap
+            bitmap to true
         }
     }
 
@@ -200,18 +269,26 @@ class VodImageLoader(
         if (url.isBlank()) return
         val key = sha256(url)
         val lock = lockFor(key)
-        synchronized(lock) {
-            val file = File(diskFolder, key)
-            val now = System.currentTimeMillis()
+        val file = File(diskFolder, key)
+        // 僅在查檔與更新時間戳時持鎖，網路下載移出鎖外避免阻塞前景磁碟讀取
+        val alreadyExists = synchronized(lock) {
             if (file.isFile && file.length() > 0L) {
+                val now = System.currentTimeMillis()
                 if (now - file.lastModified() >= touchIntervalMs) {
                     runCatching { file.setLastModified(now) }
                 }
-                return
+                true
+            } else {
+                false
             }
-            val fetched = runCatching { httpClient.fetchBytes(url, referer) }.getOrNull() ?: return
-            if (!isDecodableImageBounds(fetched)) return
-            saveToDisk(file, fetched)
+        }
+        if (alreadyExists) return
+        val fetched = runCatching { httpClient.fetchBytes(url, referer) }.getOrNull() ?: return
+        if (!isDecodableImageBounds(fetched)) return
+        synchronized(lock) {
+            if (!file.isFile || file.length() == 0L) {
+                saveToDisk(file, fetched)
+            }
         }
     }
 
@@ -244,6 +321,7 @@ class VodImageLoader(
     private fun saveToDisk(file: File, bytes: ByteArray) {
         runCatching {
             File(diskFolder, file.name + ".dh1").delete()
+            File(diskFolder, file.name + ".th1").delete()
             diskFolder.mkdirs()
             val tmp = File(diskFolder, "${file.name}.tmp")
             tmp.writeBytes(bytes)
@@ -258,37 +336,47 @@ class VodImageLoader(
         }
     }
 
-    private fun pruneDiskCache() {
+    private val pruneLock = Any()
+
+    private fun pruneDiskCache() = synchronized(pruneLock) {
         val now = System.currentTimeMillis()
-        val allFiles = diskFolder.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") } ?: return
+        val allFiles = diskFolder.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") } ?: return@synchronized
         val mainNames = HashSet<String>()
         val mainFiles = ArrayList<File>(allFiles.size)
         val sidecars = ArrayList<File>()
         for (f in allFiles) {
-            if (f.name.endsWith(".dh1")) {
+            if (f.name.endsWith(".dh1") || f.name.endsWith(".th1")) {
                 sidecars.add(f)
             } else {
                 mainNames.add(f.name)
                 mainFiles.add(f)
             }
         }
-        // 清理失去主圖的孤兒 .dh1 sidecar
+        // 清理失去主圖的孤兒 .dh1 / .th1 sidecar
         for (sc in sidecars) {
-            val baseName = sc.name.removeSuffix(".dh1")
+            val baseName = sc.name.removeSuffix(".dh1").removeSuffix(".th1")
             if (baseName !in mainNames) sc.delete()
         }
+        // 先拍下時間與大小快照再排序，避免並發寫入／刪除導致 TimSort 拋 IllegalArgumentException
         var total = 0L
-        mainFiles.sortedByDescending { it.lastModified() }.forEach { f ->
-            val age = (now - f.lastModified()).coerceAtLeast(0L)
+        val snapshots = mainFiles.map { f -> Triple(f, f.lastModified(), f.length()) }
+            .sortedByDescending { it.second }
+        for ((f, modifiedMs, sizeBytes) in snapshots) {
+            val age = (now - modifiedMs).coerceAtLeast(0L)
             val sidecar = File(diskFolder, f.name + ".dh1")
+            val thumbFile = File(diskFolder, f.name + ".th1")
             if (age > maxDiskAgeMs) {
-                f.delete()
-                if (sidecar.isFile) sidecar.delete()
+                runCatching { f.delete() }
+                if (sidecar.isFile) runCatching { sidecar.delete() }
+                if (thumbFile.isFile) runCatching { thumbFile.delete() }
             } else {
-                total += f.length() + if (sidecar.isFile) sidecar.length() else 0L
+                total += sizeBytes +
+                    (if (sidecar.isFile) sidecar.length() else 0L) +
+                    (if (thumbFile.isFile) thumbFile.length() else 0L)
                 if (total > maxDiskBytes) {
-                    f.delete()
-                    if (sidecar.isFile) sidecar.delete()
+                    runCatching { f.delete() }
+                    if (sidecar.isFile) runCatching { sidecar.delete() }
+                    if (thumbFile.isFile) runCatching { thumbFile.delete() }
                 }
             }
         }
@@ -307,6 +395,7 @@ class VodImageLoader(
 
     fun clearMemoryOnly() {
         fingerprints.evictAll()
+        thumbnails.evictAll()
         memoryCache.evictAll()
     }
 

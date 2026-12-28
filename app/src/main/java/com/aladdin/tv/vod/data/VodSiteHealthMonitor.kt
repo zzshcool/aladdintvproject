@@ -42,7 +42,7 @@ data class VodSiteHealthRecord(
 }
 
 /**
- * 追蹤 8 個片源站點的即時可用性、連線延遲、HTTP 失效與 HTML 改版（解析為 0 筆）狀態，
+ * 追蹤各片源站點的即時可用性、連線延遲、HTTP 失效與 HTML 改版（解析為 0 筆）狀態，
  * 並提供自動熔斷冷卻，避免單一故障站點反覆拖慢整頁載入。
  */
 class VodSiteHealthMonitor(context: Context) {
@@ -148,6 +148,15 @@ class VodSiteHealthMonitor(context: Context) {
                 now = now,
                 latencyMs = latencyMs,
                 detail = "觸發 Cloudflare 驗證牆",
+                url = url,
+            )
+        } else if (site.isMacCmsApi) {
+            buildFailureRecord(
+                prev = prev,
+                status = VodSiteHealthStatus.HTTP_ERROR,
+                now = now,
+                latencyMs = latencyMs,
+                detail = "API 回傳 200 但無有效影片資料",
                 url = url,
             )
         } else if (html.length >= MIN_HTML_BYTES_FOR_DRIFT) {

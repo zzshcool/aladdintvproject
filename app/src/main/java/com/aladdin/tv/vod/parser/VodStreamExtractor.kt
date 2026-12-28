@@ -77,11 +77,17 @@ object VodStreamExtractor {
         site: VodSite,
         source: VodPlaySource,
     ): VodExtractedStream? = withContext(Dispatchers.IO) {
-        // 1. dramasq.io / dramaq.xyz 等已取得直連串流的片源直接走原生硬解
+        // 1. MacCMS API / dramasq.io / dramaq.xyz 等已取得直連串流的片源直接走原生硬解
         if (source.directStreamUrl.isNotBlank() && isProbableMediaStreamUrl(source.directStreamUrl)) {
+            val streamUrl = source.directStreamUrl.trim()
+            val referer = if (site.isMacCmsApi || source.playUrl.substringBefore('#') == streamUrl) {
+                ""
+            } else {
+                source.playUrl.substringBefore('#')
+            }
             return@withContext VodExtractedStream(
-                streamUrl = source.directStreamUrl.trim(),
-                referer = source.playUrl.substringBefore('#'),
+                streamUrl = streamUrl,
+                referer = referer,
             )
         }
 
@@ -90,7 +96,7 @@ object VodStreamExtractor {
                 extractMacCmsStream(httpClient, source, sendSidCookie = true)
             }
 
-            VodSite.AIGM_TV -> {
+            VodSite.AIGM_TV, VodSite.GIMY_AI_TW, VodSite.XIAOYA_777 -> {
                 extractMacCmsStream(httpClient, source, sendSidCookie = false)
             }
 
@@ -98,12 +104,14 @@ object VodStreamExtractor {
                 extractGimyStream(httpClient, source)
             }
 
-            // tw.dramaq.io 採前端 JS 動態解密取流；dramasq.io / dramaq.xyz 若未取得 directStreamUrl 則交由 WebView 嗅探保底
+            // tw.dramaq.io 採前端 JS 動態解密取流；dramasq.io / dramaq.xyz 若未取得 directStreamUrl 則交由 WebView 嗅探保底；
+            // MacCMS JSON API 站點已直接提供 directStreamUrl，此處僅作保險 fallback
             VodSite.TW_DRAMAQ, VodSite.DRAMASQ_IO, VodSite.DRAMAQ_XYZ -> null
+            else -> null
         }
     }
 
-    private fun extractMacCmsStream(
+    private suspend fun extractMacCmsStream(
         httpClient: VodHttpClient,
         source: VodPlaySource,
         sendSidCookie: Boolean = true,
@@ -115,9 +123,13 @@ object VodStreamExtractor {
         } else {
             null
         }
-        val html = runCatching {
-            httpClient.fetchHtml(cleanPlayUrl, forceRefresh = false, cookieHeader = cookieHeader)
-        }.getOrNull() ?: return null
+        val html = try {
+            httpClient.fetchHtmlCancellable(cleanPlayUrl, forceRefresh = false, cookieHeader = cookieHeader)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
 
         val match = playerAaaaRegex.find(html)
         if (match != null) {
@@ -163,20 +175,29 @@ object VodStreamExtractor {
         }.getOrNull()
     }
 
-    private fun extractGimyStream(
+    private suspend fun extractGimyStream(
         httpClient: VodHttpClient,
         source: VodPlaySource,
     ): VodExtractedStream? {
         val playUrl = source.playUrl.substringBefore('#')
-        val playHtml = runCatching { httpClient.fetchHtml(playUrl, forceRefresh = false) }.getOrNull()
-            ?: return null
+        val playHtml = try {
+            httpClient.fetchHtmlCancellable(playUrl, forceRefresh = false)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
         val base = playUrl.toHttpUrlOrNull() ?: return null
         val iframeRaw = gimyWatchIframeRegex.find(playHtml)?.groupValues?.get(1) ?: return null
         val watchUrl = base.resolve(iframeRaw.replace("&amp;", "&"))?.toString() ?: return null
 
-        val watchHtml = runCatching {
-            httpClient.fetchHtml(watchUrl, forceRefresh = false)
-        }.getOrNull() ?: return null
+        val watchHtml = try {
+            httpClient.fetchHtmlCancellable(watchUrl, forceRefresh = false)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
 
         val unescaped = watchHtml.replace("\\/", "/")
         val m3u8 = directM3u8Regex.find(unescaped)?.value ?: return null

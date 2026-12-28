@@ -28,6 +28,7 @@ enum class VodSite(
     val primaryHost: String,
     val badgeColorHex: String,
     val supportsSearch: Boolean = true,
+    val isMacCmsApi: Boolean = false,
 ) {
     TW_DRAMAQ(
         id = "tw_dramaq",
@@ -93,6 +94,115 @@ enum class VodSite(
         baseUrl = "https://chinaq.net",
         primaryHost = "chinaq.net",
         badgeColorHex = "#A78BFA",
+    ),
+    // 新增繁體網頁站
+    GIMY_AI_TW(
+        id = "gimy_ai_tw",
+        displayName = "GimyAI",
+        shortName = "GimyAI",
+        baseUrl = "https://gimyai.tw",
+        primaryHost = "gimyai.tw",
+        badgeColorHex = "#10B981",
+        supportsSearch = false, // 搜尋表單結構另行確認，先供分類瀏覽與播放
+    ),
+    XIAOYA_777(
+        id = "xiaoya_777",
+        displayName = "小鴨影音",
+        shortName = "小鴨",
+        baseUrl = "https://777tv.ai",
+        primaryHost = "777tv.ai",
+        badgeColorHex = "#FBBF24",
+    ),
+    // 新增 MacCMS JSON API 資源站（直連 .m3u8 原生 ExoPlayer 硬解，共用 MacCmsApiParser）
+    SUONI_API(
+        id = "suoni_api",
+        displayName = "索尼資源",
+        shortName = "索尼",
+        baseUrl = "https://suoniapi.com",
+        primaryHost = "suoniapi.com",
+        badgeColorHex = "#22D3EE",
+        isMacCmsApi = true,
+    ),
+    LZI_API(
+        id = "lzi_api",
+        displayName = "量子資源",
+        shortName = "量子",
+        baseUrl = "https://cj.lziapi.com",
+        primaryHost = "cj.lziapi.com",
+        badgeColorHex = "#818CF8",
+        isMacCmsApi = true,
+    ),
+    BFZY_API(
+        id = "bfzy_api",
+        displayName = "暴風資源",
+        shortName = "暴風",
+        baseUrl = "https://bfzyapi.com",
+        primaryHost = "bfzyapi.com",
+        badgeColorHex = "#FB923C",
+        isMacCmsApi = true,
+    ),
+    FFZY_API(
+        id = "ffzy_api",
+        displayName = "非凡資源",
+        shortName = "非凡",
+        baseUrl = "https://cj.ffzyapi.com",
+        primaryHost = "cj.ffzyapi.com",
+        badgeColorHex = "#4ADE80",
+        isMacCmsApi = true,
+    ),
+    GUANGSU_API(
+        id = "guangsu_api",
+        displayName = "光速資源",
+        shortName = "光速",
+        baseUrl = "https://api.guangsuapi.com",
+        primaryHost = "api.guangsuapi.com",
+        badgeColorHex = "#FACC15",
+        isMacCmsApi = true,
+    ),
+    JSZY_API(
+        id = "jszy_api",
+        displayName = "極速資源",
+        shortName = "極速",
+        baseUrl = "https://jszyapi.com",
+        primaryHost = "jszyapi.com",
+        badgeColorHex = "#2DD4BF",
+        isMacCmsApi = true,
+    ),
+    WUJIN_API(
+        id = "wujin_api",
+        displayName = "無盡資源",
+        shortName = "無盡",
+        baseUrl = "https://api.wujinapi.com",
+        primaryHost = "api.wujinapi.com",
+        badgeColorHex = "#C084FC",
+        isMacCmsApi = true,
+    ),
+    MDZY_API(
+        id = "mdzy_api",
+        displayName = "魔都資源",
+        shortName = "魔都",
+        baseUrl = "https://www.mdzyapi.com",
+        primaryHost = "www.mdzyapi.com",
+        badgeColorHex = "#F472B6",
+        isMacCmsApi = true,
+    ),
+    HONGNIU_API(
+        id = "hongniu_api",
+        displayName = "紅牛資源",
+        shortName = "紅牛",
+        baseUrl = "https://www.hongniuzy2.com",
+        primaryHost = "www.hongniuzy2.com",
+        badgeColorHex = "#F87171",
+        isMacCmsApi = true,
+    ),
+    IKUN_API(
+        id = "ikun_api",
+        displayName = "iKun資源",
+        shortName = "iKun",
+        baseUrl = "https://ikunzyapi.com",
+        primaryHost = "ikunzyapi.com",
+        badgeColorHex = "#93C5FD",
+        isMacCmsApi = true,
     );
 
     companion object {
@@ -105,6 +215,7 @@ enum class VodMainSection(
     val label: String,
 ) {
     DRAMA("drama", "戲劇"),
+    MOVIE("movie", "電影"),
     VARIETY("variety", "綜藝"),
     ANIME("anime", "動畫"),
 }
@@ -118,6 +229,10 @@ enum class VodCategory(
     TW_DRAMA("tw_drama", "台灣戲劇", "台灣", VodMainSection.DRAMA),
     KR_DRAMA("kr_drama", "韓國戲劇", "韓國", VodMainSection.DRAMA),
     JP_DRAMA("jp_drama", "日本戲劇", "日本", VodMainSection.DRAMA),
+    ALL_MOVIE("all_movie", "全部電影", "全部", VodMainSection.MOVIE),
+    TW_MOVIE("tw_movie", "台灣電影", "台灣", VodMainSection.MOVIE),
+    JP_KR_MOVIE("jp_kr_movie", "日韓電影", "日韓", VodMainSection.MOVIE),
+    WESTERN_MOVIE("western_movie", "歐美電影", "歐美", VodMainSection.MOVIE),
     TW_VARIETY("tw_variety", "台灣綜藝", "台灣", VodMainSection.VARIETY),
     KR_VARIETY("kr_variety", "韓國綜藝", "韓國", VodMainSection.VARIETY),
     JP_VARIETY("jp_variety", "日本綜藝", "日本", VodMainSection.VARIETY),
@@ -136,6 +251,9 @@ data class VodItem(
     val year: String = "",
     val alternateSources: List<VodItem> = emptyList(),
     val stats: VodStats = VodStats(),
+    val aliases: List<String> = emptyList(),
+    // 系列單元合輯（如戲說台灣）保存各單元的原始名稱與其同單元備援，避免翻頁展平時遺失主單元副標
+    val seriesMembers: List<VodItem> = emptyList(),
 ) {
     val totalSiteCount: Int
         get() = if (alternateSources.isEmpty()) 1 else alternateSources.mapTo(mutableSetOf(site)) { it.site }.size
@@ -209,3 +327,62 @@ data class VodFavoriteItem(
     val savedAt: Long,
     val alternateSources: List<VodItem> = emptyList(),
 )
+
+enum class VodCacheProfile(
+    val id: String,
+    val label: String,
+    val summary: String,
+    val posterBytes: Long,
+    val pageBytes: Long,
+    val retentionDays: Long,
+    val indexLimit: Int,
+) {
+    COMPACT(
+        id = "compact",
+        label = "精簡",
+        summary = "精簡（海報 150 MB／頁面 50 MB／14 天）",
+        posterBytes = 150L * 1024 * 1024,
+        pageBytes = 50L * 1024 * 1024,
+        retentionDays = 14L,
+        indexLimit = 2048,
+    ),
+    STANDARD(
+        id = "standard",
+        label = "標準",
+        summary = "標準（海報 300 MB／頁面 100 MB／30 天）",
+        posterBytes = 300L * 1024 * 1024,
+        pageBytes = 100L * 1024 * 1024,
+        retentionDays = 30L,
+        indexLimit = 4096,
+    ),
+    LARGE(
+        id = "large",
+        label = "大容量",
+        summary = "大容量（海報 500 MB／頁面 150 MB／30 天）",
+        posterBytes = 500L * 1024 * 1024,
+        pageBytes = 150L * 1024 * 1024,
+        retentionDays = 30L,
+        indexLimit = 6144,
+    );
+
+    companion object {
+        fun fromId(id: String?): VodCacheProfile =
+            entries.firstOrNull { it.id == id } ?: STANDARD
+    }
+}
+
+enum class VodCacheTtlMode(
+    val id: String,
+    val label: String,
+    val summary: String,
+    val ttlMs: Long,
+) {
+    FAST("fast", "較即時（30 分鐘）", "較即時（片單快取 30 分鐘有效）", 30L * 60L * 1000L),
+    STANDARD("standard", "標準（1 小時）", "標準（片單快取 1 小時有效）", 60L * 60L * 1000L),
+    SAVE_DATA("save_data", "省流量（4 小時）", "省流量（片單快取 4 小時有效）", 240L * 60L * 1000L);
+
+    companion object {
+        fun fromId(id: String?): VodCacheTtlMode =
+            entries.firstOrNull { it.id == id } ?: STANDARD
+    }
+}

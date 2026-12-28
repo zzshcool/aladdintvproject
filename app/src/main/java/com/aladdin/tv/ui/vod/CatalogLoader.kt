@@ -21,6 +21,7 @@ internal data class CatalogFilter(
     val year: String?,
     val siteCount: Int,
     val search: Boolean,
+    val category: VodCategory? = null,
 ) {
     val yearFilter get() = if (search) null else year
     val combine get() = site == null
@@ -44,12 +45,24 @@ internal class CatalogLoader(
     private val context get() = binding.root.context
     private var catalogJob: Job? = null
     private var loadMoreJob: Job? = null
+    private var remergeJob: Job? = null
+    private val remergeScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
     private var nextPageUrls: List<Pair<VodSite, String>> = emptyList()
     private var filter: CatalogFilter? = null
     private var pinTopPending = false
+    private var hasLoadedMore = false
+    private var pendingLoadMore = false
+    private var currentCacheVersion = 0L
+    private var activeLockToken = 0L
     val loading get() = catalogJob?.isActive == true
     val isLoadingMore get() = loadMoreJob?.isActive == true
     val hasMore get() = nextPageUrls.isNotEmpty()
+
+    init {
+        imageLoader.onFingerprintUpdated = {
+            schedulePosterRemerge()
+        }
+    }
 
     fun releasePinTop() {
         pinTopPending = false
@@ -58,31 +71,128 @@ internal class CatalogLoader(
     fun cancel() {
         catalogJob?.cancel()
         loadMoreJob?.cancel()
+        remergeJob?.cancel()
+        remergeScheduled.set(false)
         catalogJob = null
         loadMoreJob = null
+        remergeJob = null
         filter = null
         nextPageUrls = emptyList()
         pinTopPending = false
+        hasLoadedMore = false
+        pendingLoadMore = false
+        currentCacheVersion = 0L
     }
 
-    private fun begin(request: CatalogFilter) {
+    private fun finishCatalogLoad(request: CatalogFilter, page: com.aladdin.tv.vod.model.VodCatalogPage) {
+        if (filter !== request) return
+        nextPageUrls = page.nextPageUrls
+        binding.btnLoadMore.visibility = View.GONE
+        binding.tvBrowseStatus.text = buildBrowseCountText(catalogAdapter.currentCount(), page.failedSites)
+        if (page.items.isEmpty() && catalogAdapter.isCommittedSameAs(catalogAdapter.submitted)) {
+            catalogAdapter.unlockInteraction(activeLockToken)
+        }
+        if (pendingLoadMore) {
+            pendingLoadMore = false
+            if (nextPageUrls.isNotEmpty() && !isLoadingMore) {
+                loadMoreCatalog(allowDuringCatalogFinish = true)
+            }
+        }
+    }
+
+    private fun schedulePosterRemerge() {
+        if (!remergeScheduled.compareAndSet(false, true)) return
+        remergeJob = lifecycleScope.launch(kotlinx.coroutines.Dispatchers.Main) {
+            try {
+                kotlinx.coroutines.delay(600L)
+                val request = filter ?: return@launch
+                if (!request.combine || loading || isLoadingMore) return@launch
+                val snapshot = catalogAdapter.submitted
+                if (snapshot.size <= 1) return@launch
+                val loadedMoreAtStart = hasLoadedMore
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val deadline = android.os.SystemClock.elapsedRealtime() + 20L
+                    for (card in snapshot) {
+                        if (android.os.SystemClock.elapsedRealtime() >= deadline) break
+                        imageLoader.restoreFingerprint(card.posterUrl)
+                    }
+                }
+                val merged = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    repository.catalogMerger.mergePosters(snapshot, imageLoader::fingerprint, imageLoader::thumbnail)
+                }
+                // 提交前核對原清單參考與篩選條件，避免延後合併覆蓋翻頁後的新清單
+                if (filter !== request || catalogAdapter.submitted !== snapshot || merged.size >= snapshot.size) return@launch
+                val category = request.category
+                if (!loadedMoreAtStart && category != null && !request.search) {
+                    repository.putPreparedCatalog(
+                        category,
+                        request.site,
+                        request.yearFilter,
+                        repository.sortMode,
+                        merged,
+                        expectedVersion = currentCacheVersion.takeIf { it > 0L },
+                    )
+                }
+                applyReadyCatalog(request, merged, pinTop = false)
+                binding.tvBrowseStatus.text = buildBrowseCountText(merged.size, emptyList())
+            } finally {
+                remergeScheduled.set(false)
+            }
+        }
+    }
+
+    private fun begin(request: CatalogFilter, scrollTopNow: Boolean = true) {
+        val prev = filter
+        val isContextSwitch = prev == null ||
+            prev.search != request.search ||
+            prev.category != request.category ||
+            prev.site != request.site ||
+            prev.year != request.year
         cancel()
         filter = request
         pinTopPending = true
         binding.btnLoadMore.setText(R.string.vod_load_more)
         binding.btnClearHistory.visibility = View.GONE
         binding.btnLoadMore.visibility = View.GONE
-        (binding.rvCatalog.layoutManager as? androidx.recyclerview.widget.GridLayoutManager)
-            ?.scrollToPositionWithOffset(0, 0)
-            ?: binding.rvCatalog.scrollToPosition(0)
+        // 分類／搜尋切換與是否立即捲動分離：跨語境切換一律鎖定舊卡，防止標題與點擊錯位
+        if (isContextSwitch) {
+            activeLockToken = catalogAdapter.lockInteractionUntilCommit()
+        }
+        if (scrollTopNow) {
+            (binding.rvCatalog.layoutManager as? androidx.recyclerview.widget.GridLayoutManager)
+                ?.scrollToPositionWithOffset(0, 0)
+                ?: binding.rvCatalog.scrollToPosition(0)
+        }
     }
 
-    private suspend fun submitCatalog(request: CatalogFilter, cards: List<VodItem>, previous: List<VodItem>? = null) {
+    private fun applyReadyCatalog(request: CatalogFilter, ready: List<VodItem>, pinTop: Boolean) {
+        if (filter !== request) return
+        val lockToken = activeLockToken
+        catalogAdapter.submit(ready, expectedToken = lockToken) {
+            if (pinTop && pinTopPending && filter === request) {
+                (binding.rvCatalog.layoutManager as? androidx.recyclerview.widget.GridLayoutManager)
+                    ?.scrollToPositionWithOffset(0, 0)
+            }
+        }
+    }
+
+    private suspend fun submitCatalog(
+        request: CatalogFilter,
+        cards: List<VodItem>,
+        previous: List<VodItem>? = null,
+        cacheTarget: VodCategory? = null,
+    ): List<VodItem> {
         val combine = request.combine
         val sort = if (!request.search) repository.sortMode else null
+        // 在背景排序前先取得當前快取版本，避免排序期間快取被置換而將舊排序寫到新頁面上
+        val snapshotCacheVersion = if (cacheTarget != null && previous == null && sort != null) {
+            repository.getCatalogCacheVersion(cacheTarget, request.site, request.yearFilter)
+        } else {
+            0L
+        }
         if (combine) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            // Bound first-paint latency on slow TV storage.
-            val deadline = android.os.SystemClock.elapsedRealtime() + 60L
+            // 僅讀取已建立的雜湊 sidecar，不在切頁當下解碼原圖
+            val deadline = android.os.SystemClock.elapsedRealtime() + 20L
             for (card in cards) {
                 if (android.os.SystemClock.elapsedRealtime() >= deadline) break
                 imageLoader.restoreFingerprint(card.posterUrl)
@@ -91,27 +201,36 @@ internal class CatalogLoader(
         val ready = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             val merger = repository.catalogMerger
             val items = if (previous == null) cards else merger.mergePages(previous, cards, combine)
-            val grouped = if (combine) merger.mergePosters(items, imageLoader::fingerprint) else items
+            val grouped = if (combine) merger.mergePosters(items, imageLoader::fingerprint, imageLoader::thumbnail) else items
             sort?.sort(grouped) ?: grouped
         }
         currentCoroutineContext().ensureActive()
         request.requireCurrent(filter)
+        if (cacheTarget != null && previous == null && sort != null && snapshotCacheVersion > 0L) {
+            currentCacheVersion = snapshotCacheVersion
+            repository.putPreparedCatalog(cacheTarget, request.site, request.yearFilter, sort, ready, expectedVersion = snapshotCacheVersion)
+        }
         val shouldPinTop = previous == null && pinTopPending
-        catalogAdapter.submit(ready) {
-            if (shouldPinTop && pinTopPending && filter === request) {
+        if (previous != null || ready != catalogAdapter.submitted || !catalogAdapter.isCommittedSameAs(ready)) {
+            applyReadyCatalog(request, ready, shouldPinTop)
+        } else {
+            // 清單與實際已顯示內容皆相同（如單站重搜同關鍵字）時直接解除本請求的鎖
+            catalogAdapter.unlockInteraction(activeLockToken)
+            if (shouldPinTop) {
                 (binding.rvCatalog.layoutManager as? androidx.recyclerview.widget.GridLayoutManager)
                     ?.scrollToPositionWithOffset(0, 0)
             }
         }
+        return ready
     }
 
-    fun search(trimmed: String, request: CatalogFilter) {
+    fun search(trimmed: String, request: CatalogFilter, forceRefresh: Boolean = false) {
         begin(request)
         showBrowseLoading("正在跨站搜尋「$trimmed」…")
 
         catalogJob = lifecycleScope.launch {
             try {
-                val page = repository.search(trimmed, request.site) { partial ->
+                val page = repository.search(trimmed, request.site, forceRefresh = forceRefresh) { partial ->
                     request.requireCurrent(filter)
                     submitCatalog(request, partial.items)
                     hideBrowseOverlay()
@@ -136,24 +255,24 @@ internal class CatalogLoader(
                 } else {
                     hideBrowseOverlay()
                 }
-                binding.btnLoadMore.visibility = View.GONE
-                binding.tvBrowseStatus.text = buildBrowseCountText(request, catalogAdapter.currentCount(), page.failedSites)
+                finishCatalogLoad(request, page)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 currentCoroutineContext().ensureActive()
                 request.requireCurrent(filter)
+                catalogAdapter.unlockInteraction(activeLockToken)
                 showBrowseMessage(context.getString(R.string.vod_load_error), true)
             }
         }
     }
 
     fun category(selectedCategory: VodCategory, categoryTitle: String, forceRefresh: Boolean, request: CatalogFilter) {
-        begin(request)
+        begin(request, scrollTopNow = false)
         catalogJob = lifecycleScope.launch {
             var hasRenderedCached = false
             try {
-                // 1. 優先讀取記憶體／磁碟快取秒出畫面，避免每次切頁或冷啟動都轉圈等待
+                // 1. 優先讀取記憶體／磁碟快取秒出畫面；已合併排序的結果直接提交，零重算
                 if (!forceRefresh) {
                     val cached = repository.loadCachedCategorySnapshot(
                         category = selectedCategory,
@@ -161,13 +280,20 @@ internal class CatalogLoader(
                         yearFilter = request.yearFilter,
                     )
                     if (cached != null && cached.page.items.isNotEmpty()) {
-                        submitCatalog(request, cached.page.items)
+                        currentCacheVersion = cached.version
+                        val prepared = cached.preparedItems
+                        if (prepared != null && prepared.isNotEmpty()) {
+                            applyReadyCatalog(request, prepared, pinTop = true)
+                            schedulePosterRemerge()
+                        } else {
+                            submitCatalog(request, cached.page.items, cacheTarget = selectedCategory)
+                        }
                         hasRenderedCached = true
                         nextPageUrls = cached.page.nextPageUrls
                         hideBrowseOverlay()
                         notifyInitialCatalogReady()
                         if (!cached.needsRevalidate) {
-                            binding.tvBrowseStatus.text = buildBrowseCountText(request,
+                            binding.tvBrowseStatus.text = buildBrowseCountText(
                                 catalogAdapter.currentCount(),
                                 cached.page.failedSites,
                             )
@@ -178,45 +304,48 @@ internal class CatalogLoader(
                 }
 
                 if (!hasRenderedCached) {
+                    (binding.rvCatalog.layoutManager as? androidx.recyclerview.widget.GridLayoutManager)
+                        ?.scrollToPositionWithOffset(0, 0)
+                        ?: binding.rvCatalog.scrollToPosition(0)
                     showBrowseLoading(context.getString(R.string.vod_loading))
                 }
 
-                // 2. 背景／即時併發抓最新清單（有快取時全程不擋轉圈，完成後平滑替換）
-                val page = repository.loadCategory(
-                    category = selectedCategory,
-                    siteFilter = request.site,
-                    yearFilter = request.yearFilter,
-                    forceRefresh = forceRefresh,
-                ) { partial ->
-                    request.requireCurrent(filter)
-                    if (!hasRenderedCached || partial.items.size >= catalogAdapter.currentCount()) {
+                // 2. 已有快取時關閉 onPartialResult，避免背景更新過程中反覆整頁重刷閃動
+                val onPartial: (suspend (com.aladdin.tv.vod.model.VodCatalogPage) -> Unit)? =
+                    if (hasRenderedCached) null else { partial ->
+                        request.requireCurrent(filter)
                         submitCatalog(request, partial.items)
                         hideBrowseOverlay()
                         notifyInitialCatalogReady()
                         binding.tvBrowseStatus.text = context.getString(R.string.tv_loading, context.getString(R.string.tv_count, catalogAdapter.currentCount()))
                     }
-                }
+                val page = repository.loadCategory(
+                    category = selectedCategory,
+                    siteFilter = request.site,
+                    yearFilter = request.yearFilter,
+                    forceRefresh = forceRefresh,
+                    onPartialResult = onPartial,
+                )
 
                 request.requireCurrent(filter)
                 if (page.items.isEmpty() && hasRenderedCached) {
                     // 網路異常或全站暫時失敗時保留已顯示的舊快取，不洗白畫面
-                    binding.tvBrowseStatus.text = buildBrowseCountText(request, catalogAdapter.currentCount(), page.failedSites)
+                    pendingLoadMore = false
+                    binding.btnLoadMore.visibility = if (nextPageUrls.isNotEmpty()) View.VISIBLE else View.GONE
+                    binding.btnLoadMore.setText(R.string.vod_load_more)
+                    binding.tvBrowseStatus.text = buildBrowseCountText(catalogAdapter.currentCount(), page.failedSites)
                     return@launch
                 }
 
-                submitCatalog(request, page.items)
+                submitCatalog(request, page.items, cacheTarget = selectedCategory)
                 nextPageUrls = page.nextPageUrls
                 page.items.mapNotNull { it.year.toIntOrNull() }.maxOrNull()?.let {
                     refreshYearOptionsIfNeeded(it)
                 }
                 if (page.items.isEmpty()) {
-                    val hint = if (request.siteCount == 0) {
-                        "已啟用的來源不支援這個分類或年份，請改選全部年份或調整來源。"
-                    } else if (page.failedSites.isNotEmpty()) {
-                        "部分來源無法連線或解析，請重試或切換來源。"
-                    } else if (request.site != null) {
-                        "${request.site.displayName} 目前無「$categoryTitle」作品，請改選「全部來源」或調整年份。"
-                    } else if (request.yearFilter != null && page.failedSites.isEmpty()) {
+                    val hint = if (request.siteCount == 0 || page.failedSites.isNotEmpty()) {
+                        "目前暫時無法載入，請稍後重試。"
+                    } else if (request.yearFilter != null) {
                         "目前找不到「$categoryTitle」作品，請切換其他年份或改選「全部」。"
                     } else {
                         context.getString(R.string.vod_empty_list)
@@ -225,13 +354,13 @@ internal class CatalogLoader(
                 } else {
                     hideBrowseOverlay()
                 }
-                binding.btnLoadMore.visibility = View.GONE
-                binding.tvBrowseStatus.text = buildBrowseCountText(request, catalogAdapter.currentCount(), page.failedSites)
+                finishCatalogLoad(request, page)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 currentCoroutineContext().ensureActive()
                 request.requireCurrent(filter)
+                catalogAdapter.unlockInteraction(activeLockToken)
                 if (!hasRenderedCached) {
                     showBrowseMessage(context.getString(R.string.vod_load_error), true)
                 }
@@ -239,9 +368,15 @@ internal class CatalogLoader(
         }
     }
 
-    fun loadMoreCatalog() {
+    fun loadMoreCatalog(allowDuringCatalogFinish: Boolean = false) {
         val request = filter ?: return
-        if (isLoadingMore || nextPageUrls.isEmpty() || catalogJob?.isActive == true) return
+        if (!allowDuringCatalogFinish && catalogJob?.isActive == true) {
+            pendingLoadMore = true
+            binding.btnLoadMore.text = "仍在整理…"
+            binding.btnLoadMore.visibility = View.VISIBLE
+            return
+        }
+        if (isLoadingMore || nextPageUrls.isEmpty()) return
         binding.btnLoadMore.text = context.getString(R.string.vod_loading)
         val targets = nextPageUrls
 
@@ -252,31 +387,30 @@ internal class CatalogLoader(
                     isSearch = request.search,
                     deduplicateTitles = request.combine,
                     yearFilter = request.yearFilter,
+                    categoryFilter = if (request.search) null else request.category,
                 )
+                hasLoadedMore = true
                 submitCatalog(request, page.items, previous = catalogAdapter.submitted)
                 nextPageUrls = page.nextPageUrls
                 binding.btnLoadMore.text = context.getString(
                     if (page.items.isEmpty() && page.failedSites.isNotEmpty()) R.string.vod_retry else R.string.vod_load_more
                 )
                 binding.btnLoadMore.visibility = if (nextPageUrls.isNotEmpty()) View.VISIBLE else View.GONE
-                binding.tvBrowseStatus.text = buildBrowseCountText(request, catalogAdapter.currentCount(), page.failedSites)
+                binding.tvBrowseStatus.text = buildBrowseCountText(catalogAdapter.currentCount(), page.failedSites)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 currentCoroutineContext().ensureActive()
                 request.requireCurrent(filter)
-                binding.btnLoadMore.text = context.getString(R.string.vod_load_more)
+                binding.btnLoadMore.text = context.getString(R.string.vod_retry)
+                binding.btnLoadMore.visibility = View.VISIBLE
             }
         }
     }
 
-    private fun buildBrowseCountText(request: CatalogFilter, count: Int, failedSites: List<VodSite>): String {
-        val base = if (request.yearFilter != null) {
-            context.getString(R.string.tv_year, context.getString(R.string.tv_count, count), request.siteCount)
-        } else context.getString(R.string.tv_count, count)
-        if (failedSites.isEmpty()) return base
-        val failedNames = failedSites.joinToString("/") { it.shortName }
-        return "$base（$failedNames 異常）"
+    private fun buildBrowseCountText(count: Int, failedSites: List<VodSite>): String {
+        val base = context.getString(R.string.tv_count, count)
+        return if (count > 0 && failedSites.isNotEmpty()) "$base · 部分來源未更新" else base
     }
 
     private fun showBrowseLoading(message: String) {

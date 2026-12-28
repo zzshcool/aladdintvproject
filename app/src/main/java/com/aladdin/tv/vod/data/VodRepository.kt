@@ -3,6 +3,8 @@ package com.aladdin.tv.vod.data
 import com.aladdin.tv.vod.model.VodSort
 import com.aladdin.tv.vod.model.VodRules
 import android.content.Context
+import com.aladdin.tv.vod.model.VodCacheProfile
+import com.aladdin.tv.vod.model.VodCacheTtlMode
 import com.aladdin.tv.vod.model.VodCatalogPage
 import com.aladdin.tv.vod.model.VodCategory
 import com.aladdin.tv.vod.model.VodDetail
@@ -15,6 +17,8 @@ import com.aladdin.tv.vod.model.VodThemeMode
 import com.aladdin.tv.vod.model.VodUiMode
 import com.aladdin.tv.vod.model.VodWatchHistoryItem
 import com.aladdin.tv.vod.network.VodHttpClient
+import com.aladdin.tv.vod.network.VodImageLoader
+import com.aladdin.tv.vod.parser.MacCmsApiParser
 import com.aladdin.tv.vod.parser.SitePageResult
 import com.aladdin.tv.vod.parser.VodSiteParser
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +38,8 @@ import java.util.concurrent.TimeUnit
 data class VodCachedCatalogSnapshot(
     val page: VodCatalogPage,
     val needsRevalidate: Boolean,
+    val preparedItems: List<VodItem>? = null,
+    val version: Long = 0L,
 )
 
 class VodRepository(
@@ -44,8 +50,14 @@ class VodRepository(
         private const val MERGE_TAG = "VodMerge"
         private const val PREFS_NAME = "aladdin_vod_prefs"
         private const val THEME_MODE_KEY = "theme_mode_v1"
-        private const val MAX_MEMORY_CATALOG_ENTRIES = 40
-        private val CATALOG_FRESH_MS = TimeUnit.HOURS.toMillis(1)
+        private const val CACHE_PROFILE_KEY = "cache_profile_v1"
+        private const val CACHE_TTL_KEY = "cache_ttl_mode_v1"
+        private const val MAX_MEMORY_CATALOG_ENTRIES = 100
+        // 單次分類／搜尋併發站點上限，避免 20 站同時發請求壓垮低階 TV Box
+        private const val MAX_ACTIVE_SITES_PER_CATEGORY = 8
+        private const val MAX_ACTIVE_SITES_PER_SEARCH = 10
+        private const val MAX_CONCURRENT_URLS = 8
+        private const val MIN_HEALTHY_SITES_BEFORE_FAILOVER = 6
 
         fun readSavedThemeMode(context: Context): VodThemeMode {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -56,6 +68,9 @@ class VodRepository(
     private data class MemoryCatalogEntry(
         val page: VodCatalogPage,
         val cachedAtMs: Long,
+        val incomplete: Boolean = false,
+        val version: Long = 0L,
+        val preparedBySort: ConcurrentHashMap<VodSort, List<VodItem>> = ConcurrentHashMap(),
     )
 
     private data class CachedPlaySources(
@@ -69,7 +84,10 @@ class VodRepository(
     private val userDataLock = Any()
     private var favoritesCache: List<VodFavoriteItem>? = null
     private var watchHistoryCache: List<VodWatchHistoryItem>? = null
+    private val catalogCacheLock = Any()
     private val catalogMemoryCache = ConcurrentHashMap<String, MemoryCatalogEntry>()
+    private val cacheGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+    private val entryVersionSeq = java.util.concurrent.atomic.AtomicLong(0L)
     private val dynamicPlaySourceCache = ConcurrentHashMap<String, CachedPlaySources>()
     private val dynamicSourceTtlMs = TimeUnit.MINUTES.toMillis(15)
     private val historyKey = "watch_history_v1"
@@ -78,7 +96,7 @@ class VodRepository(
     private val uiModeKey = "ui_mode_v1"
     private val themeModeKey = THEME_MODE_KEY
     var sortMode: VodSort
-        get() = VodSort.entries.find { it.name == prefs.getString("catalog_sort", null) } ?: VodSort.ORIGINAL
+        get() = VodSort.entries.find { it.name == prefs.getString("catalog_sort", null) } ?: VodSort.RELEASED
         set(value) { prefs.edit().putString("catalog_sort", value.name).apply() }
 
     fun enabledSites(): List<VodSite> {
@@ -89,14 +107,50 @@ class VodRepository(
     fun setEnabledSites(sites: List<VodSite>) {
         require(sites.isNotEmpty())
         prefs.edit().putStringSet("excluded_sites", (VodSite.entries - sites.toSet()).map { it.id }.toSet()).apply()
-        catalogMemoryCache.clear()
+        synchronized(catalogCacheLock) {
+            cacheGeneration.incrementAndGet()
+            catalogMemoryCache.clear()
+        }
     }
-    private val maxHistoryCount = 50
-    private val maxFavoritesCount = 100
+
+    fun getCacheProfile(): VodCacheProfile =
+        VodCacheProfile.fromId(prefs.getString(CACHE_PROFILE_KEY, VodCacheProfile.STANDARD.id))
+
+    fun setCacheProfile(profile: VodCacheProfile) {
+        prefs.edit().putString(CACHE_PROFILE_KEY, profile.id).apply()
+    }
+
+    fun getCacheTtlMode(): VodCacheTtlMode =
+        VodCacheTtlMode.fromId(prefs.getString(CACHE_TTL_KEY, VodCacheTtlMode.STANDARD.id))
+
+    fun setCacheTtlMode(mode: VodCacheTtlMode) {
+        prefs.edit().putString(CACHE_TTL_KEY, mode.id).apply()
+    }
+
+    private fun catalogFreshMs(): Long = getCacheTtlMode().ttlMs
+
+    fun applyCachePolicy(httpClient: VodHttpClient, imageLoader: VodImageLoader) {
+        val profile = getCacheProfile()
+        val ttlMode = getCacheTtlMode()
+        httpClient.updateCachePolicy(
+            cacheTtlMs = ttlMode.ttlMs,
+            maxCacheBytes = profile.pageBytes,
+        )
+        imageLoader.updateDiskPolicy(
+            maxBytes = profile.posterBytes,
+            maxAgeMs = profile.retentionDays * 24L * 60L * 60L * 1000L,
+            indexLimit = profile.indexLimit,
+        )
+    }
+    private val maxHistoryCount = 100
+    private val maxFavoritesCount = 300
     private val maxSearchHistoryCount = 10
 
     fun clearMemoryCache() {
-        catalogMemoryCache.clear()
+        synchronized(catalogCacheLock) {
+            cacheGeneration.incrementAndGet()
+            catalogMemoryCache.clear()
+        }
         dynamicPlaySourceCache.clear()
     }
 
@@ -110,16 +164,24 @@ class VodRepository(
         yearFilter: String? = null,
     ): VodCachedCatalogSnapshot? = withContext(Dispatchers.IO) {
         val cacheKey = buildCatalogCacheKey(category, siteFilter, yearFilter)
+        val genAtStart = cacheGeneration.get()
         val mem = catalogMemoryCache[cacheKey]
         if (mem != null && mem.page.items.isNotEmpty()) {
             val age = System.currentTimeMillis() - mem.cachedAtMs
             return@withContext VodCachedCatalogSnapshot(
                 page = mem.page,
-                needsRevalidate = age >= CATALOG_FRESH_MS,
+                needsRevalidate = mem.incomplete || age >= catalogFreshMs(),
+                preparedItems = mem.preparedBySort[sortMode],
+                version = mem.version,
             )
         }
 
-        val targetSites = if (siteFilter != null) listOf(siteFilter) else enabledSites()
+        val targetSites = if (siteFilter != null) {
+            listOf(siteFilter)
+        } else {
+            val supported = enabledSites().filter { VodSiteParser.categoryUrls(it, category, yearFilter).isNotEmpty() }
+            selectActiveSites(supported, MAX_ACTIVE_SITES_PER_CATEGORY).first
+        }
         val siteJobs = targetSites.flatMap { site ->
             VodSiteParser.categoryUrls(site, category, yearFilter).map { url -> site to url }
         }
@@ -143,7 +205,7 @@ class VodRepository(
             val parsedRaw = runCatching {
                 VodSiteParser.parseCatalog(site, cached.html, url)
             }.getOrNull() ?: continue
-            val parsed = applyClientSideYearFilter(site, parsedRaw, yearFilter)
+            val parsed = applyClientSideYearFilter(site, parsedRaw, yearFilter, category)
             results.add(Triple(site, parsed, null))
         }
 
@@ -151,10 +213,19 @@ class VodRepository(
         val page = catalogMerger.buildCatalogPage(results, orderMap, deduplicateTitles = siteFilter == null)
         if (page.items.isEmpty()) return@withContext null
 
-        if (!anyMissingOrStale) {
-            putCatalogMemoryCache(cacheKey, page)
-        }
-        VodCachedCatalogSnapshot(page = page, needsRevalidate = anyMissingOrStale)
+        val version = putCatalogMemoryCache(
+            cacheKey,
+            page,
+            incomplete = anyMissingOrStale,
+            expectedGeneration = genAtStart,
+            isWarmup = true,
+        ) ?: 0L
+        VodCachedCatalogSnapshot(
+            page = page,
+            needsRevalidate = anyMissingOrStale,
+            preparedItems = null,
+            version = version,
+        )
     }
 
     suspend fun loadCategory(
@@ -164,41 +235,82 @@ class VodRepository(
         forceRefresh: Boolean = false,
         onPartialResult: (suspend (VodCatalogPage) -> Unit)? = null,
     ): VodCatalogPage = withContext(Dispatchers.IO) {
+        val genAtStart = cacheGeneration.get()
         if (forceRefresh && siteFilter == null) {
             healthMonitor.clearCooldowns()
         }
-        val targetSites = if (siteFilter != null) {
+        val supportedSites = if (siteFilter != null) {
             listOf(siteFilter)
         } else {
-            enabledSites()
+            enabledSites().filter { VodSiteParser.categoryUrls(it, category, yearFilter).isNotEmpty() }
         }
-
-        val allJobs = targetSites.flatMap { site ->
-            VodSiteParser.categoryUrls(site, category, yearFilter).map { url -> site to url }
-        }
-
-        if (allJobs.isEmpty()) {
+        if (supportedSites.isEmpty()) {
             return@withContext VodCatalogPage(items = emptyList())
         }
 
-        // 「全部來源」非強制重整時自動略過已熔斷冷卻中的故障站點，避免拖慢整頁等待
-        val filteredJobs = if (siteFilter == null && !forceRefresh) {
-            val active = allJobs.filterNot { (site, _) -> healthMonitor.isInCooldown(site) }
-            active.ifEmpty { allJobs }
-        } else {
-            allJobs
+        // 「全部來源」依健康度與延遲挑選主力池（上限 8 站），其餘留作故障備援池自動遞補
+        val (primarySites, backupSites) = selectActiveSites(
+            candidates = supportedSites,
+            maxCount = MAX_ACTIVE_SITES_PER_CATEGORY,
+            forceAll = siteFilter != null,
+        )
+        val primaryJobs = primarySites.flatMap { site ->
+            VodSiteParser.categoryUrls(site, category, yearFilter).map { url -> site to url }
+        }
+        if (primaryJobs.isEmpty()) {
+            return@withContext VodCatalogPage(items = emptyList())
         }
 
-        val page = fetchMultipleSites(
-            siteUrls = filteredJobs,
+        var page = fetchMultipleSites(
+            siteUrls = primaryJobs,
             isSearch = false,
             forceRefresh = forceRefresh,
             deduplicateTitles = siteFilter == null,
             clientSideYearFilter = yearFilter,
+            categoryFilter = category,
             onPartialResult = onPartialResult,
         )
+
+        // 主力站點部分失效且仍有備援站時，自動從備援池遞補一輪維持片源穩定
+        val succeededPrimaryCount = primarySites.size - page.failedSites.distinct().size
+        if (siteFilter == null &&
+            page.failedSites.isNotEmpty() &&
+            succeededPrimaryCount < MIN_HEALTHY_SITES_BEFORE_FAILOVER &&
+            backupSites.isNotEmpty()
+        ) {
+            val needCount = (MAX_ACTIVE_SITES_PER_CATEGORY - succeededPrimaryCount).coerceAtLeast(1)
+            val failoverSites = backupSites.take(needCount)
+            val failoverJobs = failoverSites.flatMap { site ->
+                VodSiteParser.categoryUrls(site, category, yearFilter).map { url -> site to url }
+            }
+            if (failoverJobs.isNotEmpty()) {
+                val extra = fetchMultipleSites(
+                    siteUrls = failoverJobs,
+                    isSearch = false,
+                    forceRefresh = forceRefresh,
+                    deduplicateTitles = true,
+                    clientSideYearFilter = yearFilter,
+                    categoryFilter = category,
+                    onPartialResult = null,
+                )
+                if (extra.items.isNotEmpty()) {
+                    val merged = catalogMerger.mergePages(page.items, extra.items, combine = true)
+                    page = VodCatalogPage(
+                        items = merged,
+                        nextPageUrls = (page.nextPageUrls + extra.nextPageUrls).distinct(),
+                        failedSites = (page.failedSites + extra.failedSites).distinct(),
+                    )
+                }
+            }
+        }
+
         if (page.items.isNotEmpty()) {
-            putCatalogMemoryCache(buildCatalogCacheKey(category, siteFilter, yearFilter), page)
+            putCatalogMemoryCache(
+                buildCatalogCacheKey(category, siteFilter, yearFilter),
+                page,
+                expectedGeneration = genAtStart,
+                isWarmup = false,
+            )
         }
         page
     }
@@ -215,69 +327,114 @@ class VodRepository(
         onYearObserved: ((Int) -> Unit)? = null,
         onProgress: ((done: Int, total: Int, categoryLabel: String) -> Unit)? = null,
     ) = withContext(Dispatchers.IO) {
-        val categories = VodCategory.entries
+        val categories = prioritizedWarmupCategories()
         val total = categories.size
         val semaphore = Semaphore(3)
+        val posterQueue = mutableListOf<VodItem>()
 
         categories.forEachIndexed { idx, category ->
             while (shouldPause() || !healthMonitor.isDeviceOnline()) {
                 delay(500)
             }
-            val siteJobs = enabledSites().flatMap { site ->
-                if (healthMonitor.isInCooldown(site)) {
-                    emptyList()
-                } else {
-                    VodSiteParser.categoryUrls(site, category, null).map { url -> site to url }
-                }
+            val genAtCategoryStart = cacheGeneration.get()
+            val supported = enabledSites().filter { VodSiteParser.categoryUrls(it, category, null).isNotEmpty() }
+            val activeSites = selectActiveSites(supported, MAX_ACTIVE_SITES_PER_CATEGORY).first
+            val siteJobs = activeSites.flatMap { site ->
+                VodSiteParser.categoryUrls(site, category, null).map { url -> site to url }
             }
 
             if (siteJobs.isNotEmpty()) {
+                val resultsBag = java.util.Collections.synchronizedList(
+                    ArrayList<Triple<VodSite, SitePageResult, IOException?>>(siteJobs.size)
+                )
+                var anyMissingOrStale = false
+                val staleLock = Any()
+
                 coroutineScope {
                     for ((site, url) in siteJobs) {
-                        if (httpClient.isCacheFresh(url)) continue
+                        if (httpClient.isCacheFresh(url)) {
+                            launch {
+                                val cached = httpClient.readCachedHtml(url) ?: return@launch
+                                val parsedRaw = runCatching {
+                                    VodSiteParser.parseCatalog(site, cached.html, url)
+                                }.getOrNull() ?: return@launch
+                                val parsed = applyClientSideYearFilter(site, parsedRaw, null, category)
+                                if (parsed.items.isNotEmpty()) {
+                                    resultsBag.add(Triple(site, parsed, null))
+                                }
+                            }
+                            continue
+                        }
                         launch {
                             while (shouldPause() || !healthMonitor.isDeviceOnline()) {
                                 delay(500)
                             }
                             semaphore.withPermit {
+                                while (shouldPause() || !healthMonitor.isDeviceOnline()) {
+                                    delay(500)
+                                }
                                 val startNs = System.nanoTime()
                                 try {
-                                    val fetched = httpClient.fetchHtmlWithMeta(
+                                    val fetched = httpClient.fetchHtmlWithMetaCancellable(
                                         urlString = url,
                                         forceRefresh = false,
                                         fallbackToStaleOnError = false,
                                         autoCache = false,
                                     )
+                                    val parsedRaw = VodSiteParser.parseCatalog(site, fetched.html, url)
+                                    val parsed = applyClientSideYearFilter(site, parsedRaw, null, category)
                                     if (!fetched.fromCache) {
-                                        val parsed = VodSiteParser.parseCatalog(site, fetched.html, url)
-                                        observeFavorites(parsed.items)
-                                        if (parsed.items.isNotEmpty()) {
+                                        observeFavorites(parsedRaw.items)
+                                        if (parsedRaw.items.isNotEmpty()) {
                                             httpClient.saveCachedHtml(url, fetched.html)
                                         }
                                         healthMonitor.recordCatalogResult(
                                             site = site,
                                             url = url,
                                             html = fetched.html,
-                                            parsedItemCount = parsed.items.size,
+                                            parsedItemCount = parsedRaw.items.size,
                                             latencyMs = fetched.latencyMs,
                                             strictEmptyCheck = true,
                                         )
+                                    }
+                                    if (parsed.items.isNotEmpty()) {
+                                        resultsBag.add(Triple(site, parsed, null))
+                                    } else {
+                                        synchronized(staleLock) { anyMissingOrStale = true }
                                     }
                                 } catch (error: IOException) {
                                     val latencyMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
                                         .coerceAtLeast(1L)
                                     healthMonitor.recordFetchFailure(site, url, error, latencyMs)
+                                    synchronized(staleLock) { anyMissingOrStale = true }
                                 }
                             }
                         }
                     }
                 }
-                // 預先把解析完成的清單寫入記憶體快取，並智慧預抓最新上架前 8 部海報至磁碟
-                loadCachedCategorySnapshot(category, siteFilter = null, yearFilter = null)?.let { snap ->
-                    if (snap.page.items.isNotEmpty()) {
-                        putCatalogMemoryCache(buildCatalogCacheKey(category, null, null), snap.page)
+                // 直接使用本輪解析結果建頁，避免重複讀檔解析或把過期記憶體快取延壽寫回
+                if (resultsBag.isNotEmpty()) {
+                    val orderMap = buildSiteOrderMap(siteJobs)
+                    val builtPage = catalogMerger.buildCatalogPage(
+                        resultsBag.toList(),
+                        orderMap,
+                        deduplicateTitles = true,
+                    )
+                    if (builtPage.items.isNotEmpty()) {
+                        val activeSort = sortMode
+                        val sorted = activeSort.sort(builtPage.items)
+                        val writtenVersion = putCatalogMemoryCache(
+                            buildCatalogCacheKey(category, null, null),
+                            builtPage,
+                            incomplete = anyMissingOrStale,
+                            expectedGeneration = genAtCategoryStart,
+                            isWarmup = true,
+                        )
+                        if (writtenVersion != null) {
+                            putPreparedCatalog(category, null, null, activeSort, sorted, expectedVersion = writtenVersion)
+                        }
                         if (onYearObserved != null) {
-                            val maxYr = snap.page.items.mapNotNull { it.year.toIntOrNull() }.maxOrNull()
+                            val maxYr = builtPage.items.mapNotNull { it.year.toIntOrNull() }.maxOrNull()
                             if (maxYr != null) {
                                 withContext(Dispatchers.Main) {
                                     onYearObserved(maxYr)
@@ -285,19 +442,7 @@ class VodRepository(
                             }
                         }
                         if (prefetchPosterToDisk != null) {
-                            val topNewItems = snap.page.items.take(8).filter { it.posterUrl.isNotBlank() }
-                            coroutineScope {
-                                for (item in topNewItems) {
-                                    launch {
-                                        while (shouldPause()) {
-                                            delay(350)
-                                        }
-                                        semaphore.withPermit {
-                                            prefetchPosterToDisk(item.posterUrl, item.site.baseUrl + "/")
-                                        }
-                                    }
-                                }
-                            }
+                            posterQueue.addAll(sorted.take(8).filter { it.posterUrl.isNotBlank() })
                         }
                     }
                 }
@@ -310,6 +455,25 @@ class VodRepository(
             }
         }
         healthMonitor.flushToDisk()
+        // 固定 3 個工作協程循序消化海報佇列，每次執行 IO 前重新檢查暫停狀態（播放／載入優先）
+        if (prefetchPosterToDisk != null && posterQueue.isNotEmpty()) {
+            val uniquePosters = posterQueue.distinctBy { it.posterUrl }
+            val posterChannel = Channel<VodItem>(capacity = Channel.UNLIMITED)
+            uniquePosters.forEach { posterChannel.trySend(it) }
+            posterChannel.close()
+            coroutineScope {
+                repeat(3) {
+                    launch {
+                        for (item in posterChannel) {
+                            while (shouldPause() || !healthMonitor.isDeviceOnline()) {
+                                delay(350)
+                            }
+                            prefetchPosterToDisk(item.posterUrl, item.site.baseUrl + "/")
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -368,29 +532,131 @@ class VodRepository(
         return null
     }
 
+    private fun prioritizedWarmupCategories(): List<VodCategory> {
+        val priority = listOf(
+            VodCategory.TW_DRAMA,
+            VodCategory.ALL_MOVIE,
+            VodCategory.TW_VARIETY,
+            VodCategory.JP_ANIME,
+            VodCategory.KR_DRAMA,
+            VodCategory.JP_DRAMA,
+            VodCategory.ALL_VARIETY,
+            VodCategory.ALL_ANIME,
+        )
+        return (priority + VodCategory.entries).distinct()
+    }
+
     private fun buildCatalogCacheKey(category: VodCategory, siteFilter: VodSite?, yearFilter: String?): String =
         "${category.id}|${siteFilter?.id ?: "all"}|${yearFilter ?: "all"}"
 
-    private fun putCatalogMemoryCache(key: String, page: VodCatalogPage) {
+    private fun putCatalogMemoryCache(
+        key: String,
+        page: VodCatalogPage,
+        incomplete: Boolean = false,
+        expectedGeneration: Long = cacheGeneration.get(),
+        isWarmup: Boolean = false,
+    ): Long? = synchronized(catalogCacheLock) {
+        if (cacheGeneration.get() != expectedGeneration) return@synchronized null
+        val now = System.currentTimeMillis()
+        val existing = catalogMemoryCache[key]
+        // 背景預熱或舊磁碟快照不得覆蓋較新且完整的前景結果
+        if (isWarmup && existing != null && !existing.incomplete && (now - existing.cachedAtMs) < catalogFreshMs()) {
+            return@synchronized null
+        }
         if (catalogMemoryCache.size >= MAX_MEMORY_CATALOG_ENTRIES && !catalogMemoryCache.containsKey(key)) {
             val oldestKey = catalogMemoryCache.entries.minByOrNull { it.value.cachedAtMs }?.key
             if (oldestKey != null) catalogMemoryCache.remove(oldestKey)
         }
-        catalogMemoryCache[key] = MemoryCatalogEntry(page = page, cachedAtMs = System.currentTimeMillis())
+        val version = entryVersionSeq.incrementAndGet()
+        catalogMemoryCache[key] = MemoryCatalogEntry(
+            page = page,
+            cachedAtMs = now,
+            incomplete = incomplete,
+            version = version,
+        )
+        version
+    }
+
+    fun getCatalogCacheVersion(category: VodCategory, siteFilter: VodSite?, yearFilter: String?): Long =
+        synchronized(catalogCacheLock) {
+            catalogMemoryCache[buildCatalogCacheKey(category, siteFilter, yearFilter)]?.version ?: 0L
+        }
+
+    fun putPreparedCatalog(
+        category: VodCategory,
+        siteFilter: VodSite?,
+        yearFilter: String?,
+        sort: VodSort,
+        items: List<VodItem>,
+        expectedVersion: Long? = null,
+    ) {
+        val key = buildCatalogCacheKey(category, siteFilter, yearFilter)
+        synchronized(catalogCacheLock) {
+            val entry = catalogMemoryCache[key] ?: return
+            if (expectedVersion != null && entry.version != expectedVersion) return
+            entry.preparedBySort[sort] = items
+        }
+    }
+
+    private fun selectActiveSites(
+        candidates: List<VodSite>,
+        maxCount: Int,
+        forceAll: Boolean = false,
+    ): Pair<List<VodSite>, List<VodSite>> {
+        if (forceAll) return candidates to emptyList()
+        val healthyOrUnknown = candidates.filterNot { healthMonitor.isInCooldown(it) }
+        val pool = healthyOrUnknown.ifEmpty { candidates }
+        // 排序前先快照健康紀錄，避免併發探測修改 ConcurrentHashMap 觸發 TimSort 契約例外
+        val records = pool.associateWith { healthMonitor.getRecord(it) }
+        val ranked = pool.sortedWith(
+            compareBy<VodSite> {
+                when (records[it]?.status) {
+                    VodSiteHealthStatus.HEALTHY -> 0
+                    VodSiteHealthStatus.UNKNOWN -> 1
+                    else -> 2
+                }
+            }.thenBy {
+                val rec = records[it]
+                if (rec != null && rec.status == VodSiteHealthStatus.HEALTHY && rec.latencyMs > 0) rec.latencyMs else Long.MAX_VALUE
+            }
+        )
+        return if (ranked.size <= maxCount) ranked to emptyList()
+        else ranked.take(maxCount) to ranked.drop(maxCount)
     }
 
     private fun applyClientSideYearFilter(
         site: VodSite,
         parsedRaw: SitePageResult,
         yearFilter: String?,
+        category: VodCategory? = null,
     ): SitePageResult {
-        if (yearFilter.isNullOrBlank()) return parsedRaw
-        return if (site == VodSite.DRAMASQ_IO || site == VodSite.DRAMAQ_XYZ) {
-            parsedRaw.copy(items = parsedRaw.items.filter { it.year == yearFilter })
-        } else {
-            parsedRaw.copy(items = parsedRaw.items.filter { it.year.isBlank() || it.year == yearFilter }
-                .map { if (it.year.isBlank()) it.copy(year = yearFilter) else it })
+        var items = parsedRaw.items
+        val categoryRegion = when (category) {
+            VodCategory.TW_DRAMA, VodCategory.TW_MOVIE, VodCategory.TW_VARIETY -> "台灣"
+            VodCategory.KR_DRAMA, VodCategory.KR_VARIETY -> "韓國"
+            VodCategory.JP_DRAMA, VodCategory.JP_VARIETY, VodCategory.JP_ANIME -> "日本"
+            else -> null
         }
+        if (site.isMacCmsApi && category != null) {
+            items = items.filter { MacCmsApiParser.matchesCategoryArea(category, it.regionTag) }
+        }
+        // 上游資源站（含 MacCMS API 與愛劇迷等網頁站）常將台／韓／日專屬分類內的作品誤標為「大陸」，
+        // 於單一地區分類內統一對齊分類地區，避免與其他站點觸發 region 衝突導致同名／同海報分裂；
+        // 綜合與多地區分類（categoryRegion == null）維持嚴格地區衝突檢查。
+        if (categoryRegion != null) {
+            items = items.map { item ->
+                if (VodRules.country(item.regionTag) != categoryRegion) item.copy(regionTag = categoryRegion) else item
+            }
+        }
+        if (!yearFilter.isNullOrBlank()) {
+            items = if (site == VodSite.DRAMASQ_IO || site == VodSite.DRAMAQ_XYZ || site.isMacCmsApi) {
+                items.filter { it.year == yearFilter }
+            } else {
+                items.filter { it.year.isBlank() || it.year == yearFilter }
+                    .map { if (it.year.isBlank()) it.copy(year = yearFilter) else it }
+            }
+        }
+        return if (items === parsedRaw.items) parsedRaw else parsedRaw.copy(items = items)
     }
 
     suspend fun loadMore(
@@ -398,6 +664,7 @@ class VodRepository(
         isSearch: Boolean = false,
         deduplicateTitles: Boolean = false,
         yearFilter: String? = null,
+        categoryFilter: VodCategory? = null,
     ): VodCatalogPage = withContext(Dispatchers.IO) {
         if (nextPageUrls.isEmpty()) return@withContext VodCatalogPage(items = emptyList())
         fetchMultipleSites(
@@ -407,6 +674,7 @@ class VodRepository(
             forceRefresh = false,
             deduplicateTitles = deduplicateTitles,
             clientSideYearFilter = yearFilter,
+            categoryFilter = if (isSearch) null else categoryFilter,
             onPartialResult = null,
         )
     }
@@ -414,25 +682,54 @@ class VodRepository(
     suspend fun search(
         keyword: String,
         siteFilter: VodSite?,
+        forceRefresh: Boolean = false,
         onPartialResult: (suspend (VodCatalogPage) -> Unit)? = null,
     ): VodCatalogPage = withContext(Dispatchers.IO) {
         val trimmed = keyword.trim()
         if (trimmed.isEmpty()) return@withContext VodCatalogPage(items = emptyList())
 
-        val targetSites = if (siteFilter != null) listOf(siteFilter) else enabledSites()
-        val siteJobs = targetSites.mapNotNull { site ->
+        val (primarySites, backupSites) = if (siteFilter != null) {
+            listOf(siteFilter) to emptyList()
+        } else {
+            val searchable = enabledSites().filter { it.supportsSearch && VodSiteParser.searchUrl(it, trimmed) != null }
+            selectActiveSites(searchable, MAX_ACTIVE_SITES_PER_SEARCH)
+        }
+        val siteJobs = primarySites.mapNotNull { site ->
             val url = VodSiteParser.searchUrl(site, trimmed) ?: return@mapNotNull null
             site to url
         }
         if (siteJobs.isEmpty()) return@withContext VodCatalogPage(items = emptyList())
-        fetchMultipleSites(
+        var page = fetchMultipleSites(
             siteUrls = siteJobs,
             isSearch = true,
-            forceRefresh = false,
+            forceRefresh = forceRefresh,
             deduplicateTitles = siteFilter == null,
             clientSideYearFilter = null,
             onPartialResult = onPartialResult,
         )
+        // 首批 10 站搜尋無結果時，自動分批補查備援站避免遺漏第 11 站後獨有作品
+        if (siteFilter == null && page.items.isEmpty() && backupSites.isNotEmpty()) {
+            val backupJobs = backupSites.mapNotNull { site ->
+                val url = VodSiteParser.searchUrl(site, trimmed) ?: return@mapNotNull null
+                site to url
+            }
+            if (backupJobs.isNotEmpty()) {
+                val extra = fetchMultipleSites(
+                    siteUrls = backupJobs,
+                    isSearch = true,
+                    forceRefresh = forceRefresh,
+                    deduplicateTitles = true,
+                    clientSideYearFilter = null,
+                    onPartialResult = onPartialResult,
+                )
+                page = VodCatalogPage(
+                    items = extra.items,
+                    nextPageUrls = (page.nextPageUrls + extra.nextPageUrls).distinct(),
+                    failedSites = (page.failedSites + extra.failedSites).distinct(),
+                )
+            }
+        }
+        page
     }
 
     suspend fun loadCachedDetailSnapshot(item: VodItem): Pair<VodDetail, Boolean>? = withContext(Dispatchers.IO) {
@@ -489,12 +786,18 @@ class VodRepository(
                 VodRules.matchEpisodeInLine(line.episodes, selectedEpisode.title, normalizedTarget)
             }
             if (matched != null) {
+                val directUrl = if (detail.site.isMacCmsApi && matched.playUrl.contains(".m3u8", ignoreCase = true)) {
+                    matched.playUrl
+                } else {
+                    ""
+                }
                 result.add(
                     VodPlaySource(
                         id = "${detail.site.id}_${line.sid}_$idx",
                         label = line.name,
                         playUrl = matched.playUrl,
                         cookieSid = if (usesCookieSid) matched.sid.ifEmpty { line.sid } else "",
+                        directStreamUrl = directUrl,
                     )
                 )
             }
@@ -1055,21 +1358,25 @@ class VodRepository(
         forceRefresh: Boolean,
         deduplicateTitles: Boolean,
         clientSideYearFilter: String?,
+        categoryFilter: VodCategory? = null,
         onPartialResult: (suspend (VodCatalogPage) -> Unit)?,
     ): VodCatalogPage = coroutineScope {
         val channel = Channel<Triple<VodSite, SitePageResult, IOException?>>(siteUrls.size)
         val orderMap = buildSiteOrderMap(siteUrls)
+        // 限制實際併發 URL 數，避免單站多地區網址導致併發暴增
+        val urlLimiter = Semaphore(MAX_CONCURRENT_URLS)
 
         for ((site, url) in siteUrls) {
             launch {
-                val startNs = System.nanoTime()
-                val res = try {
-                    val fetched = httpClient.fetchHtmlWithMeta(
-                        urlString = url,
-                        forceRefresh = forceRefresh,
-                        fallbackToStaleOnError = !forceRefresh,
-                        autoCache = false,
-                    )
+                val res = urlLimiter.withPermit {
+                    val startNs = System.nanoTime()
+                    try {
+                        val fetched = httpClient.fetchHtmlWithMetaCancellable(
+                            urlString = url,
+                            forceRefresh = forceRefresh,
+                            fallbackToStaleOnError = !forceRefresh,
+                            autoCache = false,
+                        )
                     var parsedRaw = if (isSearch) {
                         VodSiteParser.parseSearch(site, fetched.html, url)
                     } else {
@@ -1097,19 +1404,20 @@ class VodRepository(
                             }
                         }
                     }
-                    // dramasq.io 與 dramaq.xyz 採全列表單頁附帶年份標籤，於用戶端精準過濾
+                    // dramasq.io / dramaq.xyz 採全列表單頁附帶年份標籤；MacCMS API 則於用戶端過濾地區與年份
                     val parsed = if (!isSearch) {
-                        applyClientSideYearFilter(site, parsedRaw, clientSideYearFilter)
+                        applyClientSideYearFilter(site, parsedRaw, clientSideYearFilter, categoryFilter)
                     } else {
                         parsedRaw
                     }
                     val suspect = parsedRaw.items.isEmpty() && ((!isSearch && clientSideYearFilter.isNullOrBlank()) ||
                         healthMonitor.isCloudflareChallenge(fetched.html))
                     Triple(site, parsed, if (suspect) IOException("分類頁未解析到影片") else null)
-                } catch (error: IOException) {
-                    val latencyMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs).coerceAtLeast(1L)
-                    healthMonitor.recordFetchFailure(site, url, error, latencyMs)
-                    Triple(site, SitePageResult(emptyList(), null), error)
+                    } catch (error: IOException) {
+                        val latencyMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs).coerceAtLeast(1L)
+                        healthMonitor.recordFetchFailure(site, url, error, latencyMs)
+                        Triple(site, SitePageResult(emptyList(), null), error)
+                    }
                 }
                 // Keep the exact failed request, including separate cursors for the same site.
                 channel.send(if (retainFailedCursors && res.third != null)
@@ -1163,16 +1471,17 @@ class VodRepository(
         } else if (item.remark.isNotBlank()) {
             score += 2
         }
-        // 基準站點穩定權重
+        // 基準站點穩定權重（MacCMS JSON API 因直連原生 ExoPlayer 且含真實年份給予優先權重）
         score += when (item.site) {
+            VodSite.LZI_API, VodSite.SUONI_API, VodSite.BFZY_API, VodSite.FFZY_API -> 6
             VodSite.TW_DRAMAQ -> 6
             VodSite.DRAMASQ_NET -> 5
             VodSite.DRAMASQ_IO -> 5
-            VodSite.GIMY_TV -> 4
-            VodSite.AIGM_TV -> 3
-            VodSite.DRAMASQ_TR -> 3
-            VodSite.DRAMAQ_XYZ -> 2
-            VodSite.CHINAQ_NET -> 2
+            VodSite.GUANGSU_API, VodSite.JSZY_API, VodSite.WUJIN_API, VodSite.MDZY_API -> 5
+            VodSite.GIMY_TV, VodSite.GIMY_AI_TW -> 4
+            VodSite.HONGNIU_API, VodSite.IKUN_API -> 4
+            VodSite.AIGM_TV, VodSite.DRAMASQ_TR, VodSite.XIAOYA_777 -> 3
+            VodSite.DRAMAQ_XYZ, VodSite.CHINAQ_NET -> 2
         }
         // 動態結合實測延遲與健康狀態，讓目前網路環境下最快且正常的站點自動浮升為主入口
         val health = healthMonitor.getRecord(item.site)

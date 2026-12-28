@@ -241,13 +241,32 @@ class VodPosterAdapter(
 
     var submitted: List<VodItem> = emptyList()
         private set
+    private var interactionEnabled: Boolean = true
+    private var interactionLockToken: Long = 0L
 
-    fun submit(list: List<VodItem>, onCommitted: (() -> Unit)? = null) {
+    /** 跨分類／搜尋切換期間暫停舊卡片點擊，回傳本次鎖定代次；僅相同代次的 commit 可解鎖。 */
+    fun lockInteractionUntilCommit(): Long {
+        interactionEnabled = false
+        return ++interactionLockToken
+    }
+
+    fun unlockInteraction(expectedToken: Long) {
+        if (expectedToken == interactionLockToken) {
+            interactionEnabled = true
+        }
+    }
+
+    fun isCommittedSameAs(list: List<VodItem>): Boolean =
+        differ.currentList == list
+
+    fun submit(list: List<VodItem>, expectedToken: Long? = null, onCommitted: (() -> Unit)? = null) {
+        val token = expectedToken ?: ++interactionLockToken
         submitted = list
-        if (onCommitted != null) {
-            differ.submitList(list) { onCommitted() }
-        } else {
-            differ.submitList(list)
+        differ.submitList(list) {
+            if (submitted === list && token == interactionLockToken) {
+                interactionEnabled = true
+            }
+            onCommitted?.invoke()
         }
     }
 
@@ -271,6 +290,7 @@ class VodPosterAdapter(
             v.animate().scaleX(scale).scaleY(scale).setDuration(110).start()
         }
         holder.itemView.setOnClickListener {
+            if (!interactionEnabled) return@setOnClickListener
             val pos = holder.bindingAdapterPosition
             if (pos != RecyclerView.NO_POSITION && pos < differ.currentList.size) {
                 onClick(differ.currentList[pos], pos)
@@ -278,6 +298,7 @@ class VodPosterAdapter(
         }
         if (onLongClick != null) {
             holder.itemView.setOnLongClickListener {
+                if (!interactionEnabled) return@setOnLongClickListener true
                 val pos = holder.bindingAdapterPosition
                 if (pos != RecyclerView.NO_POSITION && pos < differ.currentList.size) {
                     onLongClick.invoke(differ.currentList[pos], pos)
@@ -297,20 +318,14 @@ class VodPosterAdapter(
         holder.itemView.scaleY = if (focused) 1.055f else 1.0f
         holder.itemView.elevation = if (focused) 12f else 0f
 
-        holder.tvTitle.text = item.title
-        holder.tvSiteTag.text = if (item.totalSiteCount > 1) {
-            "${item.site.shortName} · ${item.totalSiteCount}站"
-        } else {
-            item.site.shortName
-        }
-        holder.tvSiteTag.setTextColor(
-            runCatching { Color.parseColor(item.site.badgeColorHex) }.getOrDefault(Color.parseColor("#E5A93C"))
-        )
+        val displayTitle = com.aladdin.tv.vod.model.VodTitle.toTraditionalDisplay(item.title)
+        holder.tvTitle.text = displayTitle
+        holder.tvSiteTag.visibility = View.GONE
 
         val remark = com.aladdin.tv.vod.model.VodRules.cardRemark(item)
         holder.tvRemark.visibility = if (remark.isBlank()) View.GONE else View.VISIBLE
         holder.tvRemark.text = remark
-        holder.itemView.contentDescription = listOf(item.title, remark, item.totalSiteCount.toString() + " 個來源")
+        holder.itemView.contentDescription = listOf(displayTitle, remark)
             .filter { it.isNotBlank() }.joinToString("，")
 
         imageLoader.load(
@@ -432,7 +447,7 @@ class VodPlaySourceAdapter(
         val source = sources[position]
         val isActive = position == activeIndex
         holder.itemView.isSelected = isActive
-        holder.tvLabel.text = source.label
+        holder.tvLabel.text = holder.itemView.context.getString(R.string.vod_line_numbered, position + 1)
         holder.tvLabel.setTextColor(if (isActive) Color.parseColor("#0B0E14") else Color.parseColor("#F5F5F7"))
         if (isActive) {
             holder.tvState.visibility = View.VISIBLE

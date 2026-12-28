@@ -23,6 +23,17 @@ class VodRulesTest {
 
     @Test fun allCatalogParsersKeepValidDuplicateAfterBlankTitle() {
         for (site in VodSite.entries) {
+            if (site.isMacCmsApi) {
+                val json = """{"page":1,"pagecount":2,"list":[{"vod_id":42,"vod_name":"測試劇","vod_pic":"${site.baseUrl}/poster.jpg","vod_year":"2026","vod_area":"台灣","vod_remarks":"已完結","vod_time":"2026-12-27 12:00:00"}]}"""
+                val page = VodSiteParser.parseCatalog(site, json, "${site.baseUrl}/api.php/provide/vod/?ac=detail&t=1&pg=1")
+                assertEquals(site.name, 1, page.items.size)
+                val item = page.items.single()
+                assertEquals(site.name, "測試劇", item.title)
+                assertEquals(site.name, "2026", item.year)
+                assertTrue(site.name, item.detailUrl.contains("ids=42"))
+                assertTrue(site.name, VodSiteParser.parseCatalog(site, """{"list":[]}""", site.baseUrl).items.isEmpty())
+                continue
+            }
             fun card(title: String): String {
                 val img = """<img alt="$title" src="/poster.jpg">"""
                 return when (site) {
@@ -33,6 +44,9 @@ class VodRulesTest {
                     VodSite.AIGM_TV -> """<a href='/play/42' class='vc__pic'>$img</a><div class='vc__info'><a class='vc__title'>$title</a></div>"""
                     VodSite.DRAMAQ_XYZ -> """<div id='x' class='card'><a href='/kr/42/'>$img</a></div>"""
                     VodSite.DRAMASQ_IO -> """<div class='card'><a href='/detail/42.html'>$img</a></div>"""
+                    VodSite.GIMY_AI_TW -> """<article class='poster'><div class='poster__thumb'>$img</div><h3 class='poster__title'><a href='/detail/42.html'>$title</a></h3></article>"""
+                    VodSite.XIAOYA_777 -> """<li class='stui-vodlist__item'><a class='stui-vodlist__thumb' href='/vod/detail/id/42.html' title='$title' data-original='/poster.jpg'></a></li>"""
+                    else -> ""
                 }
             }
             val page = VodSiteParser.parseCatalog(site, card(" ") + card("測試劇") + card("重複"), site.baseUrl)
@@ -124,13 +138,13 @@ class VodRulesTest {
         val delayed = mirror.copy(title = "欲望的陷阱（2026）", detailUrl = "new", posterUrl = "p2", remark = "更新至76集")
         val cards = merger.mergePages(listOf(first, mirror), listOf(delayed), true)
         assertEquals(2, cards.size)
-        val card = merger.mergePosters(cards) { if (it == "p1") 100L else 101L }.single()
+        val card = merger.mergePosters(cards, lookup = { if (it == "p1") 100L else 101L }).single()
         assertEquals(2, card.totalSiteCount)
         assertEquals(2, card.alternateSources.size)
         assertEquals("更新至第77集", VodRules.cardRemark(card))
         for (conflict in listOf(delayed.copy(year = "2024"), delayed.copy(regionTag = "日本"))) {
             val separate = merger.mergePages(listOf(first.copy(regionTag = "韓國")), listOf(conflict), true)
-            assertEquals(2, merger.mergePosters(separate) { 100L }.size)
+            assertEquals(2, merger.mergePosters(separate, lookup = { 100L }).size)
         }
     }
 
@@ -167,7 +181,7 @@ class VodRulesTest {
         val first = a.copy(title = "家庭關係證明書", posterUrl = "a", remark = "更新至第98集", year = "2026", regionTag = "韓國")
         val other = first.copy(site = b.site, detailUrl = "b", title = "家族關係證明", posterUrl = "b")
         fun merge(item: VodItem, fingerprint: Long? = right) =
-            merger.mergePosters(listOf(first, item)) { if (it == "a") left else fingerprint }
+            merger.mergePosters(listOf(first, item), lookup = { if (it == "a") left else fingerprint })
         assertEquals(other, merge(other).single().alternateSources.single())
         assertEquals(2, merge(other, null).size)
         assertEquals(2, merge(other, left.inv()).size)
@@ -501,10 +515,10 @@ class VodRulesTest {
     @Test fun unrelatedTitlePosterMergeRequiresTightDistance() {
         val first = a.copy(title = "晨光咖啡廳", posterUrl = "p1", remark = "更新至第2集", year = "2026", regionTag = "韓國")
         val unrelated = b.copy(title = "午夜美術館", posterUrl = "p2", remark = "更新至第2集", year = "2026", regionTag = "韓國")
-        assertEquals(2, merger.mergePosters(listOf(first, unrelated)) { if (it == "p1") 0L else 0b11L }.size)
+        assertEquals(2, merger.mergePosters(listOf(first, unrelated), lookup = { if (it == "p1") 0L else 0b11L }).size)
         val ongoingA = first.copy(remark = "更新至第6集")
         val ongoingB = unrelated.copy(remark = "更新至第6集")
-        assertEquals(1, merger.mergePosters(listOf(ongoingA, ongoingB)) { if (it == "p1") 0L else 0b1L }.size)
+        assertEquals(1, merger.mergePosters(listOf(ongoingA, ongoingB), lookup = { if (it == "p1") 0L else 0b1L }).size)
     }
 
     @Test fun versionChoicesSurviveMerge() {
@@ -513,5 +527,185 @@ class VodRulesTest {
         val merged = merger.mergePages(listOf(first), listOf(other), true).single()
         assertTrue(VodTitle.sourceLabel(merged).contains("國語"))
         assertTrue(VodTitle.sourceLabel(merged.alternateSources.single()).contains("粵語"))
+    }
+
+    @Test fun macCmsKeepsOtherLinesAfterM3u8() {
+        val json = """
+            {"list":[{"vod_id":100,"vod_name":"測試劇","vod_pic":"https://example.com/p.jpg","vod_remarks":"更新至第8集",
+            "vod_play_from":"yun${'$'}${'$'}${'$'}lzm3u8",
+            "vod_play_url":"第1集${'$'}https://share.test/1#第2集${'$'}https://share.test/2#第7集${'$'}https://share.test/7#第8集${'$'}https://share.test/8${'$'}${'$'}${'$'}第7集${'$'}https://cdn.test/7.m3u8#第8集${'$'}https://cdn.test/8.m3u8"}]}
+        """.trimIndent()
+        val detail = VodSiteParser.parseDetail(
+            VodSite.LZI_API,
+            json,
+            VodItem(VodSite.LZI_API, "測試劇", "https://cj.lziapi.com/api.php/provide/vod/?ac=detail&ids=100"),
+        )
+        assertEquals(2, detail.sourceLines.size)
+        assertTrue(detail.sourceLines[0].name.contains("lzm3u8"))
+        assertEquals(2, detail.sourceLines[0].episodes.size)
+        assertEquals(4, detail.sourceLines[1].episodes.size)
+        val catalog = EpisodeCatalog(detail, 0)
+        assertEquals(4, catalog.episodes.size)
+    }
+
+    @Test fun macCmsWesternAreaDoesNotMatchMalaysia() {
+        assertFalse(com.aladdin.tv.vod.parser.MacCmsApiParser.matchesCategoryArea(VodCategory.WESTERN_MOVIE, "马来西亚"))
+        assertFalse(com.aladdin.tv.vod.parser.MacCmsApiParser.matchesCategoryArea(VodCategory.WESTERN_MOVIE, "馬來西亞"))
+        assertTrue(com.aladdin.tv.vod.parser.MacCmsApiParser.matchesCategoryArea(VodCategory.WESTERN_MOVIE, "西班牙"))
+        assertTrue(com.aladdin.tv.vod.parser.MacCmsApiParser.matchesCategoryArea(VodCategory.WESTERN_MOVIE, "美国/英国"))
+        assertTrue(com.aladdin.tv.vod.parser.MacCmsApiParser.matchesCategoryArea(VodCategory.TW_MOVIE, "中国台湾"))
+        assertTrue(com.aladdin.tv.vod.parser.MacCmsApiParser.matchesCategoryArea(VodCategory.JP_KR_MOVIE, "韩国"))
+    }
+
+    @Test fun screenshotSplitTitlesAndXiShuoCollectionMerge() {
+        // 1. Unicode non-breaking hyphen (U+2011) + 後/后
+        val doubtA = a.copy(title = "Doubt\u201115年后的复仇\u2011", detailUrl = "d1", year = "2026")
+        val doubtB = b.copy(title = "Doubt-15年後的復仇", detailUrl = "d2", year = "2026")
+        val mergedDoubt = merger.mergePages(listOf(doubtA), listOf(doubtB), true).single()
+        assertEquals("Doubt-15年後的復仇", mergedDoubt.title)
+
+        // 2. 無括號地區尾綴（女帝 日劇 vs 女帝(日剧)）
+        val empressA = a.copy(title = "女帝 日劇", detailUrl = "e1")
+        val empressB = b.copy(title = "女帝(日剧)", detailUrl = "e2")
+        assertEquals(1, merger.mergePages(listOf(empressA), listOf(empressB), true).size)
+
+        // 3. 繁體標題優先（小孩才做选择 vs 小孩才做選擇）
+        val choiceA = a.copy(site = VodSite.LZI_API, title = "小孩才做选择", detailUrl = "c1", year = "2026", regionTag = "台灣")
+        val choiceB = b.copy(site = VodSite.TW_DRAMAQ, title = "小孩才做選擇", detailUrl = "c2", year = "2026", regionTag = "台灣")
+        val mergedChoice = merger.mergePages(listOf(choiceA), listOf(choiceB), true).single()
+        assertEquals("小孩才做選擇", mergedChoice.title)
+
+        // 4. 戲說台灣單元劇歸納為單張系列卡
+        val units = listOf(
+            VodItem(VodSite.LZI_API, "【戏说台湾】蜘蛛笑笑十八娆", "x1", year = "2026"),
+            VodItem(VodSite.LZI_API, "【戏说台湾】上帝公度蚕妖", "x2", year = "2026"),
+            VodItem(VodSite.LZI_API, "【戏说台湾】金虎爷镇邪灵", "x3", year = "2026"),
+        )
+        val mergedSeries = merger.mergePages(units, emptyList(), true).single()
+        assertEquals("戲說台灣", mergedSeries.title)
+        assertEquals("共 3 個單元", mergedSeries.remark)
+        assertEquals(2, mergedSeries.alternateSources.size)
+    }
+
+    @Test fun traditionalDisplayConversionAndNoiseTagsAndFuzzyMerge() {
+        // 1. 保守簡轉繁（轉安全一對一字元，不誤改歧義字「后」「台」「复」）
+        assertEquals("小孩才做選擇", VodTitle.toTraditionalDisplay("小孩才做选择"))
+        assertEquals("皇后在台灣", VodTitle.toTraditionalDisplay("皇后在台湾"))
+        assertEquals("戲說台灣", VodTitle.toTraditionalDisplay("戏说台湾"))
+        assertEquals("Doubt-15年后的复仇", VodTitle.toTraditionalDisplay("Doubt-15年后的复仇"))
+
+        // 2. 新增分類前綴、地區括號與畫質／解說尾綴
+        val taggedA = a.copy(title = "【電影】沙丘3 TC中字", detailUrl = "n1", year = "2026")
+        val taggedB = b.copy(title = "沙丘3【美國】搶先版", detailUrl = "n2", year = "2026")
+        assertEquals(1, merger.mergePages(listOf(taggedA), listOf(taggedB), true).size)
+
+        val commentaryA = a.copy(title = "星際效應 電影解說", detailUrl = "cm1", year = "2014")
+        val commentaryB = b.copy(title = "星際效應 導演剪輯版", detailUrl = "cm2", year = "2014")
+        assertEquals(1, merger.mergePages(listOf(commentaryA), listOf(commentaryB), true).size)
+
+        // 3. 無海報雜湊時的嚴格模糊合併（同年份、同國家、同集數、高重疊且無季數／數字衝突）
+        val familyA = a.copy(title = "家庭關係證明書", detailUrl = "f1", year = "2026", regionTag = "韓國", remark = "更新至第98集")
+        val familyB = b.copy(title = "家族關係證明", detailUrl = "f2", year = "2026", regionTag = "韓國", remark = "更新至98集")
+        assertEquals(1, merger.mergePages(listOf(familyA), listOf(familyB), true).size)
+
+        // 負向保護：年份、國家、集數、季數或數字任一不同皆不可模糊合併
+        assertEquals(2, merger.mergePages(listOf(familyA), listOf(familyB.copy(year = "2025")), true).size)
+        assertEquals(2, merger.mergePages(listOf(familyA), listOf(familyB.copy(regionTag = "日本")), true).size)
+        assertEquals(2, merger.mergePages(listOf(familyA), listOf(familyB.copy(remark = "更新至97集")), true).size)
+        assertEquals(2, merger.mergePages(listOf(familyA), listOf(familyB.copy(title = "家族關係證明第二季")), true).size)
+        assertEquals(
+            2,
+            merger.mergePages(
+                listOf(a.copy(title = "請回答1988", detailUrl = "r1", year = "2015", regionTag = "韓國", remark = "全20集")),
+                listOf(b.copy(title = "請回答1989", detailUrl = "r2", year = "2015", regionTag = "韓國", remark = "全20集")),
+                true,
+            ).size,
+        )
+    }
+
+    @Test fun posterNccSecondaryMatchAndMacCmsAliases() {
+        // 1. 截圖案例：完全不同譯名（老板的露骨取嚮 vs BOSS的甜蜜誘惑），dHash 距離 = 2
+        val baseThumb = ByteArray(PosterHash.THUMB_BYTES) { i -> ((i * 7 + (i / 18) * 19) % 200 + 20).toByte() }
+        val shiftedThumb = ByteArray(PosterHash.THUMB_BYTES) { i -> (((baseThumb[i].toInt() and 255) + 12).coerceAtMost(255)).toByte() }
+        val differentThumb = ByteArray(PosterHash.THUMB_BYTES) { i -> (255 - (baseThumb[i].toInt() and 255)).toByte() }
+        val flatThumb = ByteArray(PosterHash.THUMB_BYTES) { 128.toByte() }
+        assertTrue(PosterHash.ncc(baseThumb, shiftedThumb) >= 0.99)
+        assertTrue(PosterHash.ncc(baseThumb, differentThumb) < 0.0)
+        assertEquals(0.0, PosterHash.ncc(baseThumb, flatThumb), 0.0001)
+
+        val left = a.copy(title = "老板的露骨取嚮", detailUrl = "boss1", posterUrl = "p_boss_1", year = "2026", regionTag = "韓國", remark = "全12集 · 已完結")
+        val right = b.copy(title = "BOSS的甜蜜誘惑", detailUrl = "boss2", posterUrl = "p_boss_2", year = "2026", regionTag = "韓國", remark = "更新至12集")
+        val hashLookup: (String) -> Long? = { url -> if (url == "p_boss_1") 0L else 0b11L }
+
+        // 無縮圖時維持嚴格 distance <= 1 行為
+        assertEquals(2, merger.mergePosters(listOf(left, right), hashLookup).size)
+        // 有高相似度縮圖（NCC >= 0.92）時允許在 distance 2..3 合併
+        assertEquals(
+            1,
+            merger.mergePosters(listOf(left, right), hashLookup) { url ->
+                if (url == "p_boss_1") baseThumb else shiftedThumb
+            }.size,
+        )
+        // 不同縮圖仍拒絕合併
+        assertEquals(
+            2,
+            merger.mergePosters(listOf(left, right), hashLookup) { url ->
+                if (url == "p_boss_1") baseThumb else differentThumb
+            }.size,
+        )
+
+        // 2. MacCMS API vod_sub 別名解析與雙向合併
+        val json = """{"page":1,"pagecount":1,"list":[{"vod_id":77,"vod_name":"老板的露骨取向","vod_sub":"BOSS的甜蜜誘惑, 韓劇","vod_pic":"https://x.test/p.jpg","vod_year":"2026","vod_area":"韩国","vod_remarks":"全12集"}]}"""
+        val parsed = VodSiteParser.parseCatalog(VodSite.LZI_API, json, "${VodSite.LZI_API.baseUrl}/api.php/provide/vod/?ac=detail&t=15&pg=1")
+        val apiItem = parsed.items.single()
+        assertEquals(listOf("BOSS的甜蜜誘惑"), apiItem.aliases)
+        assertEquals(1, merger.mergePages(listOf(right), listOf(apiItem), true).size)
+        assertEquals(1, merger.mergePages(listOf(apiItem), listOf(right), true).size)
+        // 不同季不可被別名誤併
+        assertEquals(2, merger.mergePages(listOf(right.copy(title = "BOSS的甜蜜誘惑 第二季")), listOf(apiItem), true).size)
+    }
+
+    @Test fun seriesCollectionSurvivesPaginationAndKeepsUnitBackups() {
+        val u1a = VodItem(VodSite.LZI_API, "【戏说台湾】蜘蛛笑笑十八娆", "x1a", year = "2026")
+        val u1b = VodItem(VodSite.SUONI_API, "【戏说台湾】蜘蛛笑笑十八娆", "x1b", year = "2026")
+        val u2 = VodItem(VodSite.LZI_API, "【戏说台湾】上帝公度蚕妖", "x2", year = "2026")
+        val u3 = VodItem(VodSite.FFZY_API, "【戏说台湾】金虎爷镇邪灵", "x3", year = "2026")
+
+        val page1 = merger.mergePages(listOf(u1a, u1b, u2), emptyList(), true)
+        assertEquals(1, page1.size)
+        assertEquals("戲說台灣", page1.single().title)
+        assertEquals(2, page1.single().seriesMembers.size)
+        // 同單元多來源須保存於該單元的 alternateSources
+        assertEquals(1, page1.single().seriesMembers.first().alternateSources.size)
+
+        // 翻頁加入第 3 個單元後重新合併，仍只會有 1 張系列卡且 3 個單元全數保留
+        val page2 = merger.mergePages(page1, listOf(u3), true)
+        assertEquals(1, page2.size)
+        assertEquals("戲說台灣", page2.single().title)
+        assertEquals("共 3 個單元", page2.single().remark)
+        assertEquals(3, page2.single().seriesMembers.size)
+        assertEquals(1, page2.single().seriesMembers.first().alternateSources.size)
+        // 集合卡不可被海報指紋誤併入單一作品
+        val normal = VodItem(VodSite.GIMY_TV, "別的作品", "other", posterUrl = "p_same", year = "2026", regionTag = "台灣", remark = "全12集")
+        val withPoster = page2.single().copy(posterUrl = "p_same")
+        assertEquals(2, merger.mergePosters(listOf(withPoster, normal), lookup = { 100L }).size)
+    }
+
+    @Test fun titleKeyCacheDistinguishesSameTitleDifferentYears() {
+        val y2024 = VodItem(VodSite.LZI_API, "測試劇2024", "ty1", year = "2024", regionTag = "韓國", remark = "全12集", posterUrl = "pt1")
+        val y2023 = VodItem(VodSite.LZI_API, "測試劇2024", "ty2", year = "2023", regionTag = "韓國", remark = "全12集", posterUrl = "pt2")
+        val blankYear = VodItem(VodSite.GIMY_TV, "測試劇2024", "ty3", year = "", regionTag = "韓國", remark = "全12集", posterUrl = "pt3")
+
+        // 同站同名不同年，無論輸入順序皆須各自獨立（不可誤共用 key）
+        assertEquals("测试剧", VodTitle.identify(y2024).key)
+        assertEquals("测试剧2024", VodTitle.identify(y2023).key)
+        assertEquals(2, merger.mergePages(listOf(y2024), listOf(y2023), true).size)
+        assertEquals(2, merger.mergePages(listOf(y2023), listOf(y2024), true).size)
+        assertEquals(2, merger.mergePosters(listOf(y2024, y2023), lookup = { 100L }).size)
+        assertEquals(2, merger.mergePosters(listOf(y2023, y2024), lookup = { 100L }).size)
+
+        // 年份空白時尾年應視為 2024，與 y2024 同組而與 y2023 不同組
+        assertEquals(1, merger.mergePages(listOf(y2024), listOf(blankYear), true).size)
+        assertEquals(2, merger.mergePages(listOf(y2023), listOf(blankYear), true).size)
     }
 }

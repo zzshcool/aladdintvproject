@@ -40,7 +40,7 @@ internal class EpisodeCatalog(
                         }
                         continue
                     }
-                    lineEntries.putIfAbsent(key, rows.size)
+                    if (!lineEntries.containsKey(key)) lineEntries[key] = rows.size
                     rows.add(Entry(detail, idx, ep))
                 }
                 seen.addAll(lineEntries.keys)

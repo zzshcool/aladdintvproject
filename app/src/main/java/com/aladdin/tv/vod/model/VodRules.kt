@@ -111,7 +111,7 @@ object VodRules {
             val key = episodeKey(ep.title).ifBlank { ep.playUrl }
             val existingTitle = seenKeys[key]
             if (existingTitle != null && sameEpisodeVariant(existingTitle, ep.title)) continue
-            seenKeys.putIfAbsent(key, ep.title)
+            if (!seenKeys.containsKey(key)) seenKeys[key] = ep.title
             count++
         }
         return count
@@ -258,7 +258,10 @@ enum class VodSort(val label: String) {
 
     fun sort(items: List<VodItem>): List<VodItem> = when (this) {
         UPDATED -> items.sortedByDescending { it.stats.updated ?: VodRules.dateKey(it.remark) }
-        RELEASED -> items.sortedByDescending { it.stats.released ?: it.year.toIntOrNull()?.times(10000) }
+        RELEASED -> items.sortedWith(
+            compareByDescending<VodItem> { it.stats.released ?: it.year.toIntOrNull()?.times(10000) }
+                .thenByDescending { it.stats.updated ?: VodRules.dateKey(it.remark) }
+        )
         VIEWS -> items.sortedByDescending { it.stats.views }
         RATING -> items.sortedByDescending { it.stats.rating }
         ORIGINAL -> items
