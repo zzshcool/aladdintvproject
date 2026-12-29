@@ -366,8 +366,11 @@ internal class VodCatalogMerger(private val itemScore: (VodItem) -> Int) {
 
         if (episode != null && otherEpisode != null) {
             if (keyA == keyB) {
-                if (kotlin.math.abs(episode - otherEpisode) > 1) return false
-                return distance <= 3 || nccAtLeast(0.92)
+                if (kotlin.math.abs(episode - otherEpisode) <= 1) {
+                    return distance <= 3 || nccAtLeast(0.92)
+                }
+                // 同片名且無年份／地區衝突時，若縮圖高度一致仍允許合併集數落後數集的慢站
+                return distance <= 3 && nccAtLeast(0.95)
             }
             if (episode != otherEpisode) {
                 // A mirror can trail by one episode. Require the same year and a single spelling change.

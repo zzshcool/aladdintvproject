@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicInteger
@@ -44,6 +45,7 @@ class VodImageLoader(
         pruneDiskCache()
     }
     private val touchIntervalMs = 6L * 60L * 60L * 1000L
+    private val posterNetworkBudgetMs = 12_000L
     private val writesSincePrune = AtomicInteger(0)
     private val lockStripes = Array(64) { Any() }
     private val posterSlots = Semaphore(if (Runtime.getRuntime().maxMemory() <= 128L * 1024 * 1024) 3 else 6)
@@ -203,9 +205,14 @@ class VodImageLoader(
                 hit
             }
             if (loaded == null) {
+                val deadlineMs = android.os.SystemClock.elapsedRealtime() + posterNetworkBudgetMs
                 for ((candUrl, candRef) in candidates) {
-                    loaded = posterSlots.withPermit {
-                        loadBitmapFromNetwork(candUrl, candRef, targetWidthPx, targetHeightPx)
+                    val remainingMs = deadlineMs - android.os.SystemClock.elapsedRealtime()
+                    if (remainingMs <= 0L) break
+                    loaded = withTimeoutOrNull(remainingMs) {
+                        posterSlots.withPermit {
+                            loadBitmapFromNetwork(candUrl, candRef, targetWidthPx, targetHeightPx)
+                        }
                     }
                     if (loaded != null) break
                 }

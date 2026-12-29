@@ -49,4 +49,13 @@ class BrowsePlaybackTest {
         assertTrue(all.combine)
         assertFalse(all.copy(site = VodSite.GIMY_TV).combine)
     }
+
+    @Test fun changingSearchKeywordIsContextSwitch() {
+        val searchA = CatalogFilter(null, null, 8, search = true, keyword = "車頂上的玄天上帝")
+        val searchB = CatalogFilter(null, null, 8, search = true, keyword = "鄉村魔髮師")
+        val searchASame = CatalogFilter(null, null, 8, search = true, keyword = "車頂上的玄天上帝")
+        assertTrue(searchB.isContextSwitchFrom(searchA))
+        assertFalse(searchASame.isContextSwitchFrom(searchA))
+        assertTrue(searchA.isContextSwitchFrom(null))
+    }
 }

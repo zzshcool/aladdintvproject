@@ -47,6 +47,8 @@ internal object VodTitle {
     private val spaces = Regex("""[\s\p{Z}\u200B\uFEFF]+""")
     // 包含 Unicode 全部破折號／連字號（如 U+2011 ‑、U+2013 –、U+2014 —）
     private val punctuation = Regex("""[\s\p{Pd}_:：·•.,，。!！?？'"「」『』《》/／\\]""")
+    private val keywordTokenSplit = Regex("""[\s\p{Z}\p{Pd}_:：·•.,，。!！?？'"「」『』《》/／\\]+""")
+    private val yearSuffix = Regex("""((?:19|20)\d{2})年""")
 
     private fun numeral(value: String): Int? {
         value.toIntOrNull()?.let { return it }
@@ -162,7 +164,7 @@ internal object VodTitle {
         val normalized = season.replace(name.replace(seasonSpace, "$1")) {
             val n = numeral(it.groupValues[1].ifBlank { it.groupValues[3] }) ?: return@replace it.value
             if (it.groupValues[2] == "部") "第" + n + "部" else "第" + n + "季"
-        }
+        }.replace(yearSuffix, "$1")
         val key = normalized.replace(spaces, "").replace(punctuation, "")
         return Identity(key, year, version, region)
     }
@@ -207,5 +209,50 @@ internal object VodTitle {
         val fullKey = normalizeTitleCore(rawTitle).key
         if (strippedKey.length < 3 || strippedKey == fullKey || strippedKey.all { it.isDigit() }) return ""
         return strippedKey
+    }
+
+    private fun compactSearchKey(text: String): String {
+        val raw = Normalizer.normalize(text, Normalizer.Form.NFKC).lowercase().replace(webFormatting, "")
+        return mapChars(raw, fold).replace(spaces, "").replace(punctuation, "")
+    }
+
+    /** 過濾忽略 wd 參數或單字誤中的搜尋雜訊，依片名與別名驗證與關鍵字之相關度。 */
+    fun matchesSearchKeyword(item: VodItem, keyword: String): Boolean {
+        val kwKey = compactSearchKey(keyword)
+        if (kwKey.length < 2) return true
+        val candidates = buildList(1 + item.aliases.size) {
+            add(compactSearchKey(item.title))
+            for (alias in item.aliases) {
+                val ak = compactSearchKey(alias)
+                if (ak.isNotEmpty()) add(ak)
+            }
+        }
+        if (candidates.any { it.contains(kwKey) }) return true
+        val rawTokens = Normalizer.normalize(keyword, Normalizer.Form.NFKC).lowercase()
+            .replace(webFormatting, "")
+            .split(keywordTokenSplit)
+            .map { mapChars(it, fold) }
+            .filter { it.isNotEmpty() }
+        if (rawTokens.size >= 2) {
+            val matchedTokens = rawTokens.filter { tok -> candidates.any { it.contains(tok) } }
+            val matchedAll = matchedTokens.size == rawTokens.size
+            val matchedMeaningfulChars = matchedTokens.filter { it.length >= 2 }.sumOf { it.length }
+            // 避免「嗨！營業中」被拆成「嗨」+「營業中」時，僅中單字「嗨」就誤放行「嗨！道奇」
+            if (matchedAll || (matchedTokens.size * 2 >= rawTokens.size && matchedMeaningfulChars >= 2)) {
+                return true
+            }
+        }
+        if (kwKey.length == 2) return false
+        val minShared = maxOf(2, (kwKey.length * 2 + 4) / 5)
+        return candidates.any { cand ->
+            if (cand.length < 2) return@any false
+            var shared = 0
+            for (i in kwKey.indices) {
+                val ch = kwKey[i]
+                if (kwKey.indexOf(ch) == i && cand.indexOf(ch) >= 0) shared++
+            }
+            if (shared < minShared) return@any false
+            (0 until kwKey.length - 1).any { i -> cand.contains(kwKey.substring(i, i + 2)) }
+        }
     }
 }

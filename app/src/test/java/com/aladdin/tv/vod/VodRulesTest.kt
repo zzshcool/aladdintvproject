@@ -813,4 +813,74 @@ class VodRulesTest {
             merger.mergePosters(listOf(seasonOne, seasonTwo), { 0L }) { baseThumb }.size,
         )
     }
+
+    @Test fun httpClientDistinguishesFreshCacheFromStaleFallback() {
+        val tempDir = java.nio.file.Files.createTempDirectory("vod-http-stale-test").toFile()
+        try {
+            val client = com.aladdin.tv.vod.network.VodHttpClient(
+                cacheDir = tempDir,
+                cacheTtlMs = java.util.concurrent.TimeUnit.HOURS.toMillis(1),
+            )
+            val url = "http://offline.invalid/catalog"
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest("$url|".toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+            val cacheFolder = java.io.File(tempDir, "vod-html-cache").apply { mkdirs() }
+            val cacheFile = java.io.File(cacheFolder, digest).apply { writeText("<html>cached-ok</html>", Charsets.UTF_8) }
+
+            // 1. 新鮮快取（10 分鐘前）：fromCache=true、isStaleFallback=false
+            cacheFile.setLastModified(System.currentTimeMillis() - java.util.concurrent.TimeUnit.MINUTES.toMillis(10))
+            val fresh = client.fetchHtmlWithMeta(url, fallbackToStaleOnError = true)
+            assertTrue(fresh.fromCache)
+            assertFalse(fresh.isStaleFallback)
+            assertNull(fresh.fallbackError)
+            assertEquals("<html>cached-ok</html>", fresh.html)
+
+            // 2. 過期快取救援（2 小時前）：請求失敗後回傳舊快取，且明確標記 isStaleFallback=true
+            cacheFile.setLastModified(System.currentTimeMillis() - java.util.concurrent.TimeUnit.HOURS.toMillis(2))
+            val stale = client.fetchHtmlWithMeta(url, fallbackToStaleOnError = true)
+            assertTrue(stale.fromCache)
+            assertTrue(stale.isStaleFallback)
+            assertNotNull(stale.fallbackError)
+            assertEquals("<html>cached-ok</html>", stale.html)
+
+            // 3. 超過 14 天上限（384 小時前）：拒絕救援並拋出 IOException
+            cacheFile.setLastModified(System.currentTimeMillis() - java.util.concurrent.TimeUnit.HOURS.toMillis(384))
+            assertThrows(java.io.IOException::class.java) {
+                client.fetchHtmlWithMeta(url, fallbackToStaleOnError = true)
+            }
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test fun searchRelevanceFilterYearSuffixAndSameTitleLaggedPosterMerge() {
+        // 1. 過濾忽略 wd 參數或單字誤中的無關搜尋結果
+        assertTrue(VodTitle.matchesSearchKeyword(a.copy(title = "車頂上的玄天上帝"), "車頂上的玄天上帝"))
+        assertFalse(VodTitle.matchesSearchKeyword(a.copy(title = "一品布衣5：入蜀篇"), "車頂上的玄天上帝"))
+        assertFalse(VodTitle.matchesSearchKeyword(a.copy(title = "西行囚車"), "車頂上的玄天上帝"))
+        assertFalse(VodTitle.matchesSearchKeyword(a.copy(title = "常在妳左右"), "車頂上的玄天上帝"))
+        assertTrue(VodTitle.matchesSearchKeyword(a.copy(title = "嗨！營業中第四季"), "嗨！營業中"))
+        assertTrue(VodTitle.matchesSearchKeyword(a.copy(title = "繼續營業中"), "嗨！營業中"))
+        assertFalse(VodTitle.matchesSearchKeyword(a.copy(title = "嗨！道奇"), "嗨！營業中"))
+        assertFalse(VodSite.WUJIN_API.supportsSearch)
+
+        // 2. 2026年SBS歌謠大戰 與 2026 SBS 歌謠大戰 (30週年歌謠大戰) 合併為單張卡
+        val sbsYearSuffix = VodItem(VodSite.LZI_API, "2026年SBS歌謠大戰", "sbs_y1", year = "2026", regionTag = "韓國", remark = "全2期")
+        val sbsSubtitle = VodItem(VodSite.SUONI_API, "2026 SBS 歌謠大戰 (30週年歌謠大戰)", "sbs_y2", year = "2026", regionTag = "韓國", remark = "全4集")
+        assertEquals(1, merger.mergePages(listOf(sbsSubtitle), listOf(sbsYearSuffix), true).size)
+
+        // 3. 同片名同海報但慢站落後數集（更新至14集 vs 更新至17集）在高 NCC 驗證下合併
+        val baseThumb = ByteArray(PosterHash.THUMB_BYTES) { i -> ((i * 7 + (i / 18) * 19) % 200 + 20).toByte() }
+        val sameThumb = ByteArray(PosterHash.THUMB_BYTES) { i -> (((baseThumb[i].toInt() and 255) + 4).coerceAtMost(255)).toByte() }
+        val lagA = VodItem(VodSite.TW_DRAMAQ, "嗨！營業中第四季", "lag_a", "p_lag_a", "更新至14集", "台灣", "2024")
+        val lagB = VodItem(VodSite.TW_DRAMAQ, "嗨！營業中第四季", "lag_b", "p_lag_b", "更新至17集", "台灣", "2024")
+        // 無縮圖時維持原保護不誤併
+        assertEquals(2, merger.mergePosters(listOf(lagA, lagB), { 100L }).size)
+        // 有高相似度縮圖（NCC >= 0.95）時允許合併
+        assertEquals(
+            1,
+            merger.mergePosters(listOf(lagA, lagB), { 100L }) { if (it == "p_lag_a") baseThumb else sameThumb }.size,
+        )
+    }
 }

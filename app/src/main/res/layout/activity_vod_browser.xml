@@ -135,17 +135,17 @@
         <!-- 詳情頂部列 -->
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal" android:paddingBottom="10dp">
 
-            <TextView android:id="@+id/btnDetailBack" android:layout_width="wrap_content" android:layout_height="34dp" android:background="@drawable/bg_vod_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="14dp" android:text="@string/vod_back" android:textColor="@color/vod_text_primary" android:textSize="13sp" />
+            <TextView android:id="@+id/btnDetailBack" android:layout_width="wrap_content" android:layout_height="40dp" android:background="@drawable/bg_vod_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="14dp" android:text="@string/vod_back" android:textColor="@color/vod_text_primary" android:textSize="13sp" />
 
             <TextView android:id="@+id/tvDetailTitle" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginHorizontal="12dp" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:textColor="@color/vod_text_primary" android:textSize="18sp" android:textStyle="bold" />
 
             <TextView android:id="@+id/tvDetailSiteBadge" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginEnd="8dp" android:background="@drawable/bg_vod_badge" android:paddingHorizontal="8dp" android:paddingVertical="4dp" android:textColor="#E5A93C" android:textSize="12sp" android:textStyle="bold" android:visibility="gone" />
 
-            <TextView android:id="@+id/btnDetailFavorite" android:layout_width="wrap_content" android:layout_height="34dp" android:layout_marginEnd="8dp" android:background="@drawable/bg_vod_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="12dp" android:text="@string/vod_favorite_add" android:textColor="@color/vod_text_primary" android:textSize="12sp" android:textStyle="bold" />
+            <TextView android:id="@+id/btnDetailFavorite" android:layout_width="wrap_content" android:layout_height="40dp" android:layout_marginEnd="8dp" android:background="@drawable/bg_vod_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="12dp" android:text="@string/vod_favorite_add" android:textColor="@color/vod_text_primary" android:textSize="12sp" android:textStyle="bold" />
 
-            <TextView android:id="@+id/btnDetailCrossSite" android:layout_width="wrap_content" android:layout_height="34dp" android:layout_marginEnd="8dp" android:background="@drawable/bg_vod_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="12dp" android:text="@string/vod_cross_site_search" android:textColor="@color/vod_text_primary" android:textSize="12sp" />
+            <TextView android:id="@+id/btnDetailCrossSite" android:layout_width="wrap_content" android:layout_height="40dp" android:layout_marginEnd="8dp" android:background="@drawable/bg_vod_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="12dp" android:text="@string/vod_cross_site_search" android:textColor="@color/vod_text_primary" android:textSize="12sp" />
 
-            <TextView android:id="@+id/btnDetailRefresh" android:layout_width="wrap_content" android:layout_height="34dp" android:background="@drawable/bg_vod_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="12dp" android:text="@string/vod_refresh" android:textColor="@color/vod_text_primary" android:textSize="12sp" />
+            <TextView android:id="@+id/btnDetailRefresh" android:layout_width="wrap_content" android:layout_height="40dp" android:background="@drawable/bg_vod_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="12dp" android:text="@string/vod_refresh" android:textColor="@color/vod_text_primary" android:textSize="12sp" />
         </LinearLayout>
 
         <!-- 詳情主體：左資訊 + 右線路與集數 -->
@@ -194,7 +194,7 @@
                         <FrameLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1">
                             <androidx.recyclerview.widget.RecyclerView android:id="@+id/rvDetailEpisodeRanges" android:layout_width="match_parent" android:layout_height="wrap_content" android:clipToPadding="false" android:overScrollMode="never" android:visibility="gone" />
                         </FrameLayout>
-                        <TextView android:id="@+id/btnDetailSortOrder" android:layout_width="wrap_content" android:layout_height="match_parent" android:minHeight="30dp" android:layout_marginStart="4dp" android:background="@drawable/bg_vod_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="10dp" android:text="@string/vod_sort_desc" android:textColor="@color/vod_text_chip" android:textSize="12sp" />
+                        <TextView android:id="@+id/btnDetailSortOrder" android:layout_width="wrap_content" android:layout_height="match_parent" android:minHeight="36dp" android:layout_marginStart="4dp" android:background="@drawable/bg_vod_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="10dp" android:text="@string/vod_sort_desc" android:textColor="@color/vod_text_chip" android:textSize="12sp" />
                     </LinearLayout>
 
                     <androidx.recyclerview.widget.RecyclerView android:id="@+id/rvDetailEpisodes" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:clipToPadding="false" android:paddingBottom="8dp" />
@@ -233,11 +233,11 @@
 
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
 
-                <TextView android:id="@+id/btnOsdRewind" android:layout_width="wrap_content" android:layout_height="30dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="10dp" android:text="@string/vod_seek_back_10" android:textColor="#F5F5F7" android:textSize="12sp" />
+                <TextView android:id="@+id/btnOsdRewind" android:layout_width="wrap_content" android:layout_height="38dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="10dp" android:text="@string/vod_seek_back_10" android:textColor="#F5F5F7" android:textSize="12sp" />
 
-                <TextView android:id="@+id/btnOsdPlayPause" android:layout_width="wrap_content" android:layout_height="30dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="12dp" android:text="@string/vod_pause" android:textColor="#E5A93C" android:textSize="12sp" android:textStyle="bold" />
+                <TextView android:id="@+id/btnOsdPlayPause" android:layout_width="wrap_content" android:layout_height="38dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="12dp" android:text="@string/vod_pause" android:textColor="#E5A93C" android:textSize="12sp" android:textStyle="bold" />
 
-                <TextView android:id="@+id/btnOsdForward" android:layout_width="wrap_content" android:layout_height="30dp" android:layout_marginEnd="10dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="10dp" android:text="@string/vod_seek_fwd_10" android:textColor="#F5F5F7" android:textSize="12sp" />
+                <TextView android:id="@+id/btnOsdForward" android:layout_width="wrap_content" android:layout_height="38dp" android:layout_marginEnd="10dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="10dp" android:text="@string/vod_seek_fwd_10" android:textColor="#F5F5F7" android:textSize="12sp" />
 
                 <TextView android:id="@+id/tvOsdState" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:textColor="#E5A93C" android:textSize="13sp" android:textStyle="bold" />
 
@@ -250,14 +250,14 @@
         </LinearLayout>
 
         <!-- 右上角低干擾半透明圓角微鈕：控制列收起時隨時叫出 -->
-        <TextView android:id="@+id/btnPlayerShowControls" android:layout_width="wrap_content" android:layout_height="30dp" android:layout_gravity="top|end" android:layout_margin="10dp" android:alpha="0.78" android:background="@drawable/bg_vod_status_pill" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="12dp" android:text="@string/vod_player_menu_btn" android:textColor="#E5A93C" android:textSize="12sp" android:textStyle="bold" android:visibility="gone" />
+        <TextView android:id="@+id/btnPlayerShowControls" android:layout_width="wrap_content" android:layout_height="38dp" android:layout_gravity="top|end" android:layout_margin="10dp" android:alpha="0.78" android:background="@drawable/bg_vod_status_pill" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="12dp" android:text="@string/vod_player_menu_btn" android:textColor="#E5A93C" android:textSize="12sp" android:textStyle="bold" android:visibility="gone" />
 
         <!-- 頂部浮動控制列（上排：返回＋完整劇名與引擎標籤＋隱藏；下排：完整播放控制按鈕） -->
         <LinearLayout android:id="@+id/playerTopBar" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_gravity="top" android:background="@drawable/bg_vod_top_gradient" android:orientation="vertical" android:paddingHorizontal="12dp" android:paddingTop="8dp" android:paddingBottom="14dp">
 
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal" android:paddingBottom="6dp">
 
-                <TextView android:id="@+id/btnPlayerBack" android:layout_width="wrap_content" android:layout_height="32dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="12dp" android:text="@string/vod_back" android:textColor="#F5F5F7" android:textSize="12sp" />
+                <TextView android:id="@+id/btnPlayerBack" android:layout_width="wrap_content" android:layout_height="38dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="12dp" android:text="@string/vod_back" android:textColor="#F5F5F7" android:textSize="12sp" />
 
                 <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginHorizontal="10dp" android:layout_weight="1" android:orientation="vertical">
 
@@ -266,30 +266,30 @@
                     <TextView android:id="@+id/tvPlayerSubtitle" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:textColor="#E5A93C" android:textSize="11sp" />
                 </LinearLayout>
 
-                <TextView android:id="@+id/btnPlayerHideBar" android:layout_width="wrap_content" android:layout_height="32dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="12dp" android:text="@string/vod_hide_bar" android:textColor="#C5CAD5" android:textSize="12sp" />
+                <TextView android:id="@+id/btnPlayerHideBar" android:layout_width="wrap_content" android:layout_height="38dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="12dp" android:text="@string/vod_hide_bar" android:textColor="#C5CAD5" android:textSize="12sp" />
             </LinearLayout>
 
             <HorizontalScrollView android:layout_width="match_parent" android:layout_height="wrap_content" android:overScrollMode="never" android:scrollbars="none">
 
                 <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
 
-                    <TextView android:id="@+id/btnPlayerPrevEp" android:layout_width="wrap_content" android:layout_height="32dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="11dp" android:text="@string/vod_prev_ep" android:textColor="#F5F5F7" android:textSize="12sp" />
+                    <TextView android:id="@+id/btnPlayerPrevEp" android:layout_width="wrap_content" android:layout_height="38dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="11dp" android:text="@string/vod_prev_ep" android:textColor="#F5F5F7" android:textSize="12sp" />
 
-                    <TextView android:id="@+id/btnPlayerNextEp" android:layout_width="wrap_content" android:layout_height="32dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="11dp" android:text="@string/vod_next_ep" android:textColor="#F5F5F7" android:textSize="12sp" />
+                    <TextView android:id="@+id/btnPlayerNextEp" android:layout_width="wrap_content" android:layout_height="38dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="11dp" android:text="@string/vod_next_ep" android:textColor="#F5F5F7" android:textSize="12sp" />
 
-                    <TextView android:id="@+id/btnPlayerSkipIntro" android:layout_width="wrap_content" android:layout_height="32dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="11dp" android:text="@string/vod_skip_intro" android:textColor="#E5A93C" android:textSize="12sp" android:textStyle="bold" />
+                    <TextView android:id="@+id/btnPlayerSkipIntro" android:layout_width="wrap_content" android:layout_height="38dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="11dp" android:text="@string/vod_skip_intro" android:textColor="#E5A93C" android:textSize="12sp" android:textStyle="bold" />
 
-                    <TextView android:id="@+id/btnPlayerSwitchSource" android:layout_width="wrap_content" android:layout_height="32dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="12dp" android:text="@string/vod_switch_source" android:textColor="#0B0E14" android:textSize="12sp" android:textStyle="bold" />
+                    <TextView android:id="@+id/btnPlayerSwitchSource" android:layout_width="wrap_content" android:layout_height="38dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="12dp" android:text="@string/vod_switch_source" android:textColor="#0B0E14" android:textSize="12sp" android:textStyle="bold" />
 
-                    <TextView android:id="@+id/btnPlayerEpisodes" android:layout_width="wrap_content" android:layout_height="32dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="11dp" android:text="@string/vod_episodes_short" android:textColor="#F5F5F7" android:textSize="12sp" />
+                    <TextView android:id="@+id/btnPlayerEpisodes" android:layout_width="wrap_content" android:layout_height="38dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="11dp" android:text="@string/vod_episodes_short" android:textColor="#F5F5F7" android:textSize="12sp" />
 
-                    <TextView android:id="@+id/btnPlayerSpeed" android:layout_width="wrap_content" android:layout_height="32dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="11dp" android:text="@string/vod_speed_label" android:textColor="#E5A93C" android:textSize="12sp" android:textStyle="bold" />
+                    <TextView android:id="@+id/btnPlayerSpeed" android:layout_width="wrap_content" android:layout_height="38dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="11dp" android:text="@string/vod_speed_label" android:textColor="#E5A93C" android:textSize="12sp" android:textStyle="bold" />
 
-                    <TextView android:id="@+id/btnPlayerAspect" android:layout_width="wrap_content" android:layout_height="32dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="11dp" android:text="@string/vod_aspect_fit" android:textColor="#F5F5F7" android:textSize="12sp" android:visibility="gone" />
+                    <TextView android:id="@+id/btnPlayerAspect" android:layout_width="wrap_content" android:layout_height="38dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="11dp" android:text="@string/vod_aspect_fit" android:textColor="#F5F5F7" android:textSize="12sp" android:visibility="gone" />
 
-                    <TextView android:id="@+id/btnPlayerWebMode" android:layout_width="wrap_content" android:layout_height="32dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="11dp" android:text="@string/vod_mode_raw_web" android:textColor="#F5F5F7" android:textSize="12sp" />
+                    <TextView android:id="@+id/btnPlayerWebMode" android:layout_width="wrap_content" android:layout_height="38dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="11dp" android:text="@string/vod_mode_raw_web" android:textColor="#F5F5F7" android:textSize="12sp" />
 
-                    <TextView android:id="@+id/btnPlayerReload" android:layout_width="wrap_content" android:layout_height="32dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="11dp" android:text="@string/vod_reload" android:textColor="#F5F5F7" android:textSize="12sp" />
+                    <TextView android:id="@+id/btnPlayerReload" android:layout_width="wrap_content" android:layout_height="38dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="11dp" android:text="@string/vod_reload" android:textColor="#F5F5F7" android:textSize="12sp" />
                 </LinearLayout>
             </HorizontalScrollView>
         </LinearLayout>
@@ -304,7 +304,7 @@
 
                 <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="@string/vod_source_drawer_title" android:textColor="#E5A93C" android:textSize="16sp" android:textStyle="bold" />
 
-                <TextView android:id="@+id/btnCloseSourceDrawer" android:layout_width="wrap_content" android:layout_height="30dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="10dp" android:text="@string/vod_close" android:textColor="#F5F5F7" android:textSize="12sp" />
+                <TextView android:id="@+id/btnCloseSourceDrawer" android:layout_width="wrap_content" android:layout_height="38dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="10dp" android:text="@string/vod_close" android:textColor="#F5F5F7" android:textSize="12sp" />
             </LinearLayout>
 
             <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingBottom="8dp" android:text="@string/vod_source_drawer_hint" android:textColor="#9AA3B5" android:textSize="12sp" />
@@ -321,7 +321,7 @@
 
                 <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="@string/vod_episodes_label" android:textColor="#E5A93C" android:textSize="16sp" android:textStyle="bold" />
 
-                <TextView android:id="@+id/btnCloseEpisodeDrawer" android:layout_width="wrap_content" android:layout_height="30dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="10dp" android:text="@string/vod_close" android:textColor="#F5F5F7" android:textSize="12sp" />
+                <TextView android:id="@+id/btnCloseEpisodeDrawer" android:layout_width="wrap_content" android:layout_height="38dp" android:background="@drawable/bg_vod_player_chip" android:clickable="true" android:focusable="true" android:gravity="center" android:paddingHorizontal="10dp" android:text="@string/vod_close" android:textColor="#F5F5F7" android:textSize="12sp" />
             </LinearLayout>
 
             <androidx.recyclerview.widget.RecyclerView android:id="@+id/rvPlayerEpisodes" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" />

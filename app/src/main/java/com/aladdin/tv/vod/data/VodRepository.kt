@@ -15,6 +15,7 @@ import com.aladdin.tv.vod.model.VodPlaySource
 import com.aladdin.tv.vod.model.VodSite
 import com.aladdin.tv.vod.model.VodSourceLine
 import com.aladdin.tv.vod.model.VodThemeMode
+import com.aladdin.tv.vod.model.VodTitle
 import com.aladdin.tv.vod.model.VodUiMode
 import com.aladdin.tv.vod.model.VodWatchHistoryItem
 import com.aladdin.tv.vod.network.VodHttpClient
@@ -22,6 +23,8 @@ import com.aladdin.tv.vod.parser.MacCmsApiParser
 import com.aladdin.tv.vod.parser.SitePageResult
 import com.aladdin.tv.vod.parser.VodSiteParser
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -58,6 +61,7 @@ class VodRepository(
         private const val MAX_ACTIVE_SITES_PER_SEARCH = 10
         private const val MAX_CONCURRENT_URLS = 8
         private const val MIN_HEALTHY_SITES_BEFORE_FAILOVER = 6
+        private const val INCOMPLETE_RETRY_COOLDOWN_MS = 15_000L
 
         fun readSavedThemeMode(context: Context): VodThemeMode {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -182,9 +186,12 @@ class VodRepository(
         val mem = catalogMemoryCache[cacheKey]
         if (mem != null && mem.page.items.isNotEmpty()) {
             val age = System.currentTimeMillis() - mem.cachedAtMs
+            val shouldRetryIncomplete = mem.incomplete &&
+                age >= INCOMPLETE_RETRY_COOLDOWN_MS &&
+                healthMonitor.isDeviceOnline()
             return@withContext VodCachedCatalogSnapshot(
                 page = mem.page,
-                needsRevalidate = mem.incomplete || age >= catalogFreshMs(),
+                needsRevalidate = shouldRetryIncomplete || age >= catalogFreshMs(),
                 preparedItems = mem.preparedBySort[sortMode],
                 version = mem.version,
             )
@@ -194,25 +201,27 @@ class VodRepository(
         if (siteJobs.isEmpty()) return@withContext null
 
         val orderMap = buildSiteOrderMap(siteJobs)
-        val results = ArrayList<Triple<VodSite, SitePageResult, IOException?>>(siteJobs.size)
         var anyMissingOrStale = false
-
-        for ((site, url) in siteJobs) {
-            val cached = httpClient.readCachedHtml(url)
-            if (cached == null) {
-                if (!healthMonitor.isInCooldown(site)) {
-                    anyMissingOrStale = true
+        val loadedEntries = coroutineScope {
+            siteJobs.map { (site, url) ->
+                async(Dispatchers.IO) {
+                    val cached = httpClient.readCachedHtml(url)
+                    if (cached == null) {
+                        return@async null to (!healthMonitor.isInCooldown(site))
+                    }
+                    val stale = !cached.isFresh && !healthMonitor.isInCooldown(site)
+                    val parsedRaw = runCatching {
+                        VodSiteParser.parseCatalog(site, cached.html, url)
+                    }.getOrNull() ?: return@async null to stale
+                    val parsed = applyClientSideYearFilter(site, parsedRaw, yearFilter, category)
+                    Triple(site, parsed, null as IOException?) to stale
                 }
-                continue
-            }
-            if (!cached.isFresh && !healthMonitor.isInCooldown(site)) {
-                anyMissingOrStale = true
-            }
-            val parsedRaw = runCatching {
-                VodSiteParser.parseCatalog(site, cached.html, url)
-            }.getOrNull() ?: continue
-            val parsed = applyClientSideYearFilter(site, parsedRaw, yearFilter, category)
-            results.add(Triple(site, parsed, null))
+            }.awaitAll()
+        }
+        val results = ArrayList<Triple<VodSite, SitePageResult, IOException?>>(loadedEntries.size)
+        for ((entry, missingOrStale) in loadedEntries) {
+            if (missingOrStale) anyMissingOrStale = true
+            if (entry != null) results.add(entry)
         }
 
         if (results.isEmpty()) return@withContext null
@@ -300,6 +309,7 @@ class VodRepository(
             putCatalogMemoryCache(
                 buildCatalogCacheKey(category, siteFilter, yearFilter),
                 page,
+                incomplete = page.failedSites.isNotEmpty(),
                 expectedGeneration = genAtStart,
                 isWarmup = false,
             )
@@ -701,6 +711,7 @@ class VodRepository(
             forceRefresh = forceRefresh,
             deduplicateTitles = siteFilter == null,
             clientSideYearFilter = null,
+            searchKeyword = trimmed,
             onPartialResult = onPartialResult,
         )
         // 首批 10 站搜尋無結果或命中過少（< 3 部）時，自動補查備援池找回其餘片源並合併
@@ -710,33 +721,62 @@ class VodRepository(
                 site to url
             }
             if (backupJobs.isNotEmpty()) {
+                val primaryItems = page.items
+                val primaryNextPages = page.nextPageUrls
+                val primaryFailedSites = page.failedSites
+                // 備援站分批回傳時先與主站結果合併，避免主站原有卡片短暫消失或焦點跳動
+                val backupPartial: (suspend (VodCatalogPage) -> Unit)? = if (onPartialResult == null) {
+                    null
+                } else {
+                    { backupSnap ->
+                        val mergedItems = if (primaryItems.isEmpty()) {
+                            backupSnap.items
+                        } else {
+                            catalogMerger.mergePages(primaryItems, backupSnap.items, combine = true)
+                        }
+                        onPartialResult(
+                            backupSnap.copy(
+                                items = mergedItems,
+                                nextPageUrls = (primaryNextPages + backupSnap.nextPageUrls).distinct(),
+                                failedSites = (primaryFailedSites + backupSnap.failedSites).distinct(),
+                            )
+                        )
+                    }
+                }
                 val extra = fetchMultipleSites(
                     siteUrls = backupJobs,
                     isSearch = true,
                     forceRefresh = forceRefresh,
                     deduplicateTitles = true,
                     clientSideYearFilter = null,
-                    onPartialResult = onPartialResult,
+                    searchKeyword = trimmed,
+                    onPartialResult = backupPartial,
                 )
                 page = VodCatalogPage(
-                    items = if (page.items.isEmpty()) extra.items
-                    else catalogMerger.mergePages(page.items, extra.items, combine = true),
-                    nextPageUrls = (page.nextPageUrls + extra.nextPageUrls).distinct(),
-                    failedSites = (page.failedSites + extra.failedSites).distinct(),
+                    items = if (primaryItems.isEmpty()) extra.items
+                    else catalogMerger.mergePages(primaryItems, extra.items, combine = true),
+                    nextPageUrls = (primaryNextPages + extra.nextPageUrls).distinct(),
+                    failedSites = (primaryFailedSites + extra.failedSites).distinct(),
                 )
             }
         }
         page
     }
 
-    private fun rankSourceLines(site: VodSite, lines: List<VodSourceLine>): List<VodSourceLine> {
+    internal fun rankSourceLines(site: VodSite, lines: List<VodSourceLine>): List<VodSourceLine> {
         if (lines.size <= 1) return lines
         return lines.withIndex()
             .sortedWith(
                 compareBy<IndexedValue<VodSourceLine>> { (_, line) ->
+                    val score = healthMonitor.lineScoreAdjustment(site, line.name)
                     val isDirectM3u8 = site.isMacCmsApi &&
                         line.episodes.any { it.playUrl.contains(".m3u8", ignoreCase = true) }
-                    if (isDirectM3u8) 0 else 1
+                    // 直連 .m3u8 預設優先，但若實測連續失敗（評分 <= -50）則降權至其他可用線路之後
+                    when {
+                        score <= -50 -> 2
+                        isDirectM3u8 -> 0
+                        else -> 1
+                    }
                 }.thenByDescending { (_, line) ->
                     healthMonitor.lineScoreAdjustment(site, line.name)
                 }.thenBy { (_, line) ->
@@ -1375,16 +1415,17 @@ class VodRepository(
         deduplicateTitles: Boolean,
         clientSideYearFilter: String?,
         categoryFilter: VodCategory? = null,
+        searchKeyword: String? = null,
         onPartialResult: (suspend (VodCatalogPage) -> Unit)?,
     ): VodCatalogPage = coroutineScope {
-        val channel = Channel<Triple<VodSite, SitePageResult, IOException?>>(siteUrls.size)
+        val channel = Channel<Pair<Triple<VodSite, SitePageResult, IOException?>, Boolean>>(siteUrls.size)
         val orderMap = buildSiteOrderMap(siteUrls)
         // 限制實際併發 URL 數，避免單站多地區網址導致併發暴增
         val urlLimiter = Semaphore(MAX_CONCURRENT_URLS)
 
         for ((site, url) in siteUrls) {
             launch {
-                val res = urlLimiter.withPermit {
+                val outcome = urlLimiter.withPermit {
                     val startNs = System.nanoTime()
                     try {
                         val fetched = httpClient.fetchHtmlWithMetaCancellable(
@@ -1398,7 +1439,16 @@ class VodRepository(
                     } else {
                         VodSiteParser.parseCatalog(site, fetched.html, url)
                     }
-                    if (!fetched.fromCache) {
+                    var usedStaleFallback = fetched.isStaleFallback
+                    if (fetched.isStaleFallback) {
+                        // 斷線／逾時以過期磁碟快取救援時仍須紀錄站點失敗，避免記憶體快取誤判完整並延遲恢復
+                        healthMonitor.recordFetchFailure(
+                            site = site,
+                            url = url,
+                            error = fetched.fallbackError ?: IOException("過期快取救援"),
+                            latencyMs = fetched.latencyMs,
+                        )
+                    } else if (!fetched.fromCache) {
                         observeFavorites(parsedRaw.items)
                         healthMonitor.recordCatalogResult(
                             site = site,
@@ -1416,43 +1466,57 @@ class VodRepository(
                                 val staleParsed = VodSiteParser.parseCatalog(site, stale.html, url)
                                 if (staleParsed.items.isNotEmpty()) {
                                     parsedRaw = staleParsed
+                                    usedStaleFallback = true
                                 }
                             }
                         }
                     }
-                    // dramasq.io / dramaq.xyz 採全列表單頁附帶年份標籤；MacCMS API 則於用戶端過濾地區與年份
+                    // dramasq.io / dramaq.xyz 採全列表單頁附帶年份標籤；MacCMS API 則於用戶端過濾地區與年份；搜尋過濾無關雜訊
                     val parsed = if (!isSearch) {
                         applyClientSideYearFilter(site, parsedRaw, clientSideYearFilter, categoryFilter)
+                    } else if (!searchKeyword.isNullOrBlank()) {
+                        parsedRaw.copy(items = parsedRaw.items.filter { VodTitle.matchesSearchKeyword(it, searchKeyword) })
                     } else {
                         parsedRaw
                     }
                     val suspect = parsedRaw.items.isEmpty() && ((!isSearch && clientSideYearFilter.isNullOrBlank()) ||
                         healthMonitor.isCloudflareChallenge(fetched.html))
-                    Triple(site, parsed, if (suspect) IOException("分類頁未解析到影片") else null)
+                    Triple(site, parsed, if (suspect) IOException("分類頁未解析到影片") else null) to usedStaleFallback
                     } catch (error: IOException) {
                         val latencyMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs).coerceAtLeast(1L)
                         healthMonitor.recordFetchFailure(site, url, error, latencyMs)
-                        Triple(site, SitePageResult(emptyList(), null), error)
+                        Triple(site, SitePageResult(emptyList(), null), error) to false
                     }
                 }
+                val (res, staleFallback) = outcome
                 // Keep the exact failed request, including separate cursors for the same site.
-                channel.send(if (retainFailedCursors && res.third != null)
-                    Triple(site, SitePageResult(emptyList(), url), res.third) else res)
+                val payload = if (retainFailedCursors && res.third != null)
+                    Triple(site, SitePageResult(emptyList(), url), res.third) else res
+                channel.send(payload to staleFallback)
             }
         }
 
         val completedResults = ArrayList<Triple<VodSite, SitePageResult, IOException?>>(siteUrls.size)
+        val staleSites = linkedSetOf<VodSite>()
         var lastEmitMs = 0L
 
+        fun buildWithStale(entries: List<Triple<VodSite, SitePageResult, IOException?>>): VodCatalogPage {
+            val built = catalogMerger.buildCatalogPage(entries, orderMap, deduplicateTitles)
+            return if (staleSites.isEmpty()) built
+            else built.copy(failedSites = (built.failedSites + staleSites).distinct())
+        }
+
         repeat(siteUrls.size) { index ->
-            completedResults.add(channel.receive())
+            val (entry, staleFallback) = channel.receive()
+            completedResults.add(entry)
+            if (staleFallback) staleSites.add(entry.first)
             val isLast = index == siteUrls.lastIndex
             if (onPartialResult != null && !isLast) {
                 val now = System.currentTimeMillis()
                 val hasItems = completedResults.any { it.third == null && it.second.items.isNotEmpty() }
                 if (hasItems && (lastEmitMs == 0L || now - lastEmitMs >= 300L)) {
                     lastEmitMs = now
-                    val snapshot = catalogMerger.buildCatalogPage(completedResults, orderMap, deduplicateTitles)
+                    val snapshot = buildWithStale(completedResults)
                     if (snapshot.items.isNotEmpty()) {
                         withContext(Dispatchers.Main) {
                             onPartialResult(snapshot)
@@ -1463,7 +1527,7 @@ class VodRepository(
         }
         channel.close()
 
-        catalogMerger.buildCatalogPage(completedResults, orderMap, deduplicateTitles)
+        buildWithStale(completedResults)
     }
 
     private fun buildSiteOrderMap(siteUrls: List<Pair<VodSite, String>>): Map<VodSite, Int> {

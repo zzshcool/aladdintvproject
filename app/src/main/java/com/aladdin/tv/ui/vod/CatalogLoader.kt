@@ -22,9 +22,17 @@ internal data class CatalogFilter(
     val siteCount: Int,
     val search: Boolean,
     val category: VodCategory? = null,
+    val keyword: String? = null,
 ) {
     val yearFilter get() = if (search) null else year
     val combine get() = site == null
+
+    fun isContextSwitchFrom(prev: CatalogFilter?): Boolean = prev == null ||
+        prev.search != search ||
+        prev.category != category ||
+        prev.site != site ||
+        prev.year != year ||
+        (search && prev.keyword != keyword)
 
     // Equal filters can belong to different searches, including repeated queries.
     fun requireCurrent(active: CatalogFilter?) {
@@ -157,11 +165,7 @@ internal class CatalogLoader(
 
     private fun begin(request: CatalogFilter, scrollTopNow: Boolean = true) {
         val prev = filter
-        val isContextSwitch = prev == null ||
-            prev.search != request.search ||
-            prev.category != request.category ||
-            prev.site != request.site ||
-            prev.year != request.year
+        val isContextSwitch = request.isContextSwitchFrom(prev)
         cancel()
         filter = request
         pinTopPending = true
@@ -275,7 +279,9 @@ internal class CatalogLoader(
             } catch (_: Exception) {
                 currentCoroutineContext().ensureActive()
                 request.requireCurrent(filter)
-                catalogAdapter.unlockInteraction(activeLockToken)
+                // 搜尋失敗時清空舊關鍵字卡片，避免新標題底下殘留舊結果或誤觸舊影片
+                applyReadyCatalog(request, emptyList(), pinTop = true)
+                binding.tvBrowseStatus.text = buildBrowseCountText(0, emptyList())
                 showBrowseMessage(context.getString(R.string.vod_load_error), true)
             }
         }
@@ -374,9 +380,12 @@ internal class CatalogLoader(
             } catch (_: Exception) {
                 currentCoroutineContext().ensureActive()
                 request.requireCurrent(filter)
-                catalogAdapter.unlockInteraction(activeLockToken)
                 if (!hasRenderedCached) {
+                    applyReadyCatalog(request, emptyList(), pinTop = true)
+                    binding.tvBrowseStatus.text = buildBrowseCountText(0, emptyList())
                     showBrowseMessage(context.getString(R.string.vod_load_error), true)
+                } else {
+                    catalogAdapter.unlockInteraction(activeLockToken)
                 }
             }
         }

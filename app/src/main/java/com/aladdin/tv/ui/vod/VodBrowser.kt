@@ -1278,7 +1278,11 @@ class VodBrowser : AppCompatActivity() {
         refreshSiteFilterChips()
         switchScreen(ScreenMode.BROWSE)
 
-        catalog.search(trimmed, CatalogFilter(selectedSiteFilter, null, activeSiteOptions.size, search = true), forceRefresh = forceRefresh)
+        catalog.search(
+            trimmed,
+            CatalogFilter(selectedSiteFilter, null, activeSiteOptions.size, search = true, keyword = trimmed),
+            forceRefresh = forceRefresh,
+        )
     }
 
     private fun loadCategoryCatalog(forceRefresh: Boolean) {
@@ -2453,9 +2457,10 @@ class VodBrowser : AppCompatActivity() {
         val source = currentActiveSource
         currentResumeSec = playbackPosition()
         val stalled = reason == VodNativePlayerController.STALL_TIMEOUT
+        val isSslError = reason == VodNativePlayerController.SSL_HANDSHAKE_ERROR
         val isDirectM3u8Only = detail != null && source != null &&
             detail.site.isMacCmsApi && source.playUrl.contains(".m3u8", ignoreCase = true)
-        if (!isDirectM3u8Only && detail != null && source != null && recovery.shouldTryWeb(stalled, currentNativeAttemptedWebFallback)) {
+        if (!isSslError && !isDirectM3u8Only && detail != null && source != null && recovery.shouldTryWeb(stalled, currentNativeAttemptedWebFallback)) {
             currentNativeAttemptedWebFallback = true
             showPlayerStatusPill("原生硬解切換為網頁模式保底播放…", autoDismissMs = 3000L)
             startWebViewEngine(detail.site, source, currentResumeSec, enableSniffing = false)
@@ -2970,6 +2975,7 @@ class VodBrowser : AppCompatActivity() {
         drawers.close(restoreTopBar = false)
         binding.playerTopBar.visibility = View.GONE
         binding.btnPlayerShowControls.visibility = View.GONE
+        val returnedPlayUrl = currentPlayingEpisode?.playUrl
         currentPlayingEpisode = null
         currentResumeSec = 0
         lastOsdDurationSec = 0
@@ -2977,14 +2983,26 @@ class VodBrowser : AppCompatActivity() {
         playerController.stopAndRelease()
         isNativePlayerActive = false
         playingDetail = null
-        currentDetail?.let { detail ->
+        val activeHistoryUrl = currentDetail?.let { detail ->
             detailHistory(detail)?.let {
                 binding.btnDetailQuickPlay.text = getString(R.string.vod_continue_watch, it.episodeTitle)
+                episodeCatalog?.find(it.playUrl, it.episodeTitle)?.episode?.playUrl ?: it.playUrl
             }
         }
         renderDetailEpisodes(autoSelectHistoryRange = true)
         if (isTvUi) {
-            binding.btnDetailQuickPlay.post { if (screenMode == ScreenMode.DETAIL && currentDetail != null) binding.btnDetailQuickPlay.requestFocus() }
+            val targetIdx = detailEpisodeAdapter.indexOfPlayUrl(returnedPlayUrl)
+                .takeIf { it >= 0 }
+                ?: detailEpisodeAdapter.indexOfPlayUrl(activeHistoryUrl)
+            if (targetIdx >= 0) {
+                focusRecyclerPosition(binding.rvDetailEpisodes, targetIdx, ScreenMode.DETAIL)
+            } else {
+                binding.btnDetailQuickPlay.post {
+                    if (screenMode == ScreenMode.DETAIL && currentDetail != null) {
+                        binding.btnDetailQuickPlay.requestFocus()
+                    }
+                }
+            }
         }
     }
 

@@ -377,6 +377,11 @@ class VodEpisodeAdapter(
         return (grid.getChildViewHolder(child) as? EpisodeViewHolder)?.boundEpisode
     }
 
+    fun indexOfPlayUrl(playUrl: String?): Int {
+        if (playUrl.isNullOrBlank()) return -1
+        return episodes.indexOfFirst { it.playUrl == playUrl }
+    }
+
     fun submit(list: List<VodEpisode>, activeUrl: String? = null) {
         val before = episodes
         val previous = activePlayUrl

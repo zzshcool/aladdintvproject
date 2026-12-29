@@ -53,6 +53,22 @@ class VodNativePlayerController(
     companion object {
         private const val TAG = "AladdinNativePlayer"
         const val STALL_TIMEOUT = "持續緩衝，重試逾時"
+        const val SSL_HANDSHAKE_ERROR = "SSL 憑證驗證失敗"
+    }
+
+    private fun isSslCertificateError(error: Throwable?): Boolean {
+        var cur = error
+        for (i in 0 until 8) {
+            val node = cur ?: return false
+            if (node is javax.net.ssl.SSLHandshakeException ||
+                node is java.security.cert.CertPathValidatorException ||
+                node is javax.net.ssl.SSLPeerUnverifiedException
+            ) {
+                return true
+            }
+            cur = node.cause
+        }
+        return false
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -199,9 +215,12 @@ class VodNativePlayerController(
 
             override fun onPlayerError(error: PlaybackException) {
                 if (token != playbackToken) return
-                Log.w(TAG, "ExoPlayer error code=${error.errorCodeName}")
-                val transient = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
-                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+                val sslError = isSslCertificateError(error)
+                Log.w(TAG, "ExoPlayer error code=${error.errorCodeName} ssl=$sslError")
+                val transient = !sslError && (
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+                    )
                 if (transient && playbackConfirmed && isActive && exo.playWhenReady &&
                     guard.requestRetry() == BufferGuard.Action.RETRY) {
                     onPlaybackProgress(getSnapshot())
@@ -211,7 +230,7 @@ class VodNativePlayerController(
                 }
                 onBufferingChanged(false)
                 stopTimers()
-                val msg = error.errorCodeName.ifBlank { "原生解碼異常" }
+                val msg = if (sslError) SSL_HANDSHAKE_ERROR else error.errorCodeName.ifBlank { "原生解碼異常" }
                 onPlaybackError(msg)
             }
         })

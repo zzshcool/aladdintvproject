@@ -175,6 +175,7 @@ enum class VodSite(
         baseUrl = "https://api.wujinapi.com",
         primaryHost = "api.wujinapi.com",
         badgeColorHex = "#C084FC",
+        supportsSearch = false, // 實測該站 API 忽略 wd 參數並回傳最新列表，僅供分類瀏覽與播放
         isMacCmsApi = true,
     ),
     MDZY_API(

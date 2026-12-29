@@ -27,6 +27,8 @@ data class VodHtmlFetchResult(
     val html: String,
     val fromCache: Boolean,
     val latencyMs: Long,
+    val isStaleFallback: Boolean = false,
+    val fallbackError: IOException? = null,
 )
 
 class VodHttpClient(
@@ -178,7 +180,14 @@ class VodHttpClient(
             executeFetch(url, cookieHeader)
         } catch (error: IOException) {
             if (fallbackToStaleOnError && cachedEntry != null) {
-                return VodHtmlFetchResult(html = cachedEntry.first, fromCache = true, latencyMs = 0L)
+                val errLatency = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs).coerceAtLeast(1L)
+                return VodHtmlFetchResult(
+                    html = cachedEntry.first,
+                    fromCache = true,
+                    latencyMs = errLatency,
+                    isStaleFallback = true,
+                    fallbackError = error,
+                )
             }
             throw error
         }
