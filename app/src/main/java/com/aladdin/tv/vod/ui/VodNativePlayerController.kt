@@ -56,19 +56,20 @@ class VodNativePlayerController(
         const val SSL_HANDSHAKE_ERROR = "SSL 憑證驗證失敗"
     }
 
-    private fun isSslCertificateError(error: Throwable?): Boolean {
+    private fun classifySslError(error: Throwable?): String? {
         var cur = error
+        var seenHandshake = false
         for (i in 0 until 8) {
-            val node = cur ?: return false
-            if (node is javax.net.ssl.SSLHandshakeException ||
-                node is java.security.cert.CertPathValidatorException ||
-                node is javax.net.ssl.SSLPeerUnverifiedException
-            ) {
-                return true
+            val node = cur ?: break
+            when (node) {
+                is java.security.cert.CertPathValidatorException,
+                is javax.net.ssl.SSLPeerUnverifiedException,
+                -> return "cert"
+                is javax.net.ssl.SSLHandshakeException -> seenHandshake = true
             }
             cur = node.cause
         }
-        return false
+        return if (seenHandshake) "handshake" else null
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -215,8 +216,9 @@ class VodNativePlayerController(
 
             override fun onPlayerError(error: PlaybackException) {
                 if (token != playbackToken) return
-                val sslError = isSslCertificateError(error)
-                Log.w(TAG, "ExoPlayer error code=${error.errorCodeName} ssl=$sslError")
+                val sslKind = classifySslError(error)
+                val sslError = sslKind != null
+                Log.w(TAG, "ExoPlayer error code=${error.errorCodeName} ssl=${sslKind ?: "none"}")
                 val transient = !sslError && (
                     error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
                         error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED

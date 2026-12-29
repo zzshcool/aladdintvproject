@@ -414,7 +414,8 @@ class VodSiteHealthMonitor(context: Context) {
         }
         score -= when {
             effectiveFails >= 3 -> 140
-            effectiveFails == 2 -> 80
+            // 連敗兩次扣 100 分，確保即使滿額成功差額 (+25) 與延遲加分 (+10) 總分仍 <= -50 觸發降權
+            effectiveFails == 2 -> 100
             effectiveFails == 1 -> 20
             else -> 0
         }

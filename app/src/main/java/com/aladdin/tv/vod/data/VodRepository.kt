@@ -580,6 +580,11 @@ class VodRepository(
             catalogMemoryCache[buildCatalogCacheKey(category, siteFilter, yearFilter)]?.version ?: 0L
         }
 
+    fun hasIncompleteCategoryCache(category: VodCategory, siteFilter: VodSite?, yearFilter: String?): Boolean {
+        val entry = catalogMemoryCache[buildCatalogCacheKey(category, siteFilter, yearFilter)] ?: return false
+        return entry.incomplete
+    }
+
     fun putPreparedCatalog(
         category: VodCategory,
         siteFilter: VodSite?,
@@ -663,6 +668,7 @@ class VodRepository(
         deduplicateTitles: Boolean = false,
         yearFilter: String? = null,
         categoryFilter: VodCategory? = null,
+        searchKeyword: String? = null,
     ): VodCatalogPage = withContext(Dispatchers.IO) {
         if (nextPageUrls.isEmpty()) return@withContext VodCatalogPage(items = emptyList())
         fetchMultipleSites(
@@ -673,6 +679,7 @@ class VodRepository(
             deduplicateTitles = deduplicateTitles,
             clientSideYearFilter = yearFilter,
             categoryFilter = if (isSearch) null else categoryFilter,
+            searchKeyword = if (isSearch) searchKeyword else null,
             onPartialResult = null,
         )
     }

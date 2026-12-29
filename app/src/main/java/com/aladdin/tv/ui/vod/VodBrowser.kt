@@ -11,6 +11,10 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.View
@@ -199,6 +203,16 @@ class VodBrowser : AppCompatActivity() {
     private var splashShownAtMs: Long = 0L
     private var splashDismissed: Boolean = true
     private var isActivityResumed: Boolean = false
+    private var networkCallbackRegistered: Boolean = false
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            runOnUiThread {
+                if (isActivityResumed && screenMode == ScreenMode.BROWSE && browseMode == BrowseMode.CATEGORY) {
+                    catalog.refreshIncompleteCategoryInPlace()
+                }
+            }
+        }
+    }
 
     private val interaction = PlayerInteraction()
     private val startupPress = StartupPress()
@@ -985,6 +999,10 @@ class VodBrowser : AppCompatActivity() {
             catalog.loadMoreCatalog()
         }
         binding.btnBrowseRetry.setOnClickListener {
+            if (browseMode == BrowseMode.SEARCH && catalog.canContinueEmptySearch) {
+                catalog.loadMoreCatalog()
+                return@setOnClickListener
+            }
             when (browseMode) {
                 BrowseMode.CATEGORY -> loadCategoryCatalog(forceRefresh = true)
                 BrowseMode.SEARCH -> runSearch(activeSearchKeyword)
@@ -1427,6 +1445,7 @@ class VodBrowser : AppCompatActivity() {
         binding.browseStateOverlay.visibility = View.VISIBLE
         binding.browseProgress.visibility = View.GONE
         binding.tvBrowseEmpty.text = message
+        binding.btnBrowseRetry.setText(R.string.vod_retry)
         binding.btnBrowseRetry.visibility = if (showRetry) View.VISIBLE else View.GONE
         if (showRetry && isTvUi) {
             binding.btnBrowseRetry.post { binding.btnBrowseRetry.requestFocus() }
@@ -1915,7 +1934,11 @@ class VodBrowser : AppCompatActivity() {
         }
     }
 
-    private fun renderDetailEpisodes(autoSelectHistoryRange: Boolean = false, keepFocus: Boolean = false) {
+    private fun renderDetailEpisodes(
+        autoSelectHistoryRange: Boolean = false,
+        keepFocus: Boolean = false,
+        preferredPlayUrl: String? = null,
+    ) {
         val detail = currentDetail ?: return
         val ordered = if (episodesDescending) allEpisodes.asReversed() else allEpisodes
         val focused = if (keepFocus) detailEpisodeAdapter.focusedEpisode(binding.rvDetailEpisodes) else null
@@ -1924,16 +1947,19 @@ class VodBrowser : AppCompatActivity() {
         val historyUrl = detailHistory(detail)?.let {
             episodeCatalog?.find(it.playUrl, it.episodeTitle)?.episode?.playUrl
         }
+        val rangeTargetUrl = preferredPlayUrl?.takeIf { url ->
+            url.isNotBlank() && ordered.any { it.playUrl == url }
+        } ?: historyUrl
         binding.tvDetailEpisodeHeader.text = getString(R.string.vod_detail_count, ordered.size)
 
         val total = ordered.size
         val displaySlice: List<VodEpisode>
         if (total > EPISODE_PAGE_SIZE) {
             val pageCount = (total + EPISODE_PAGE_SIZE - 1) / EPISODE_PAGE_SIZE
-            if (autoSelectHistoryRange && !historyUrl.isNullOrBlank()) {
-                val histIdx = ordered.indexOfFirst { it.playUrl == historyUrl }
-                if (histIdx >= 0) {
-                    selectedEpisodeRangeIndex = histIdx / EPISODE_PAGE_SIZE
+            if (autoSelectHistoryRange && !rangeTargetUrl.isNullOrBlank()) {
+                val targetIdx = ordered.indexOfFirst { it.playUrl == rangeTargetUrl }
+                if (targetIdx >= 0) {
+                    selectedEpisodeRangeIndex = targetIdx / EPISODE_PAGE_SIZE
                 }
             }
             selectedEpisodeRangeIndex = selectedEpisodeRangeIndex.coerceIn(0, pageCount - 1)
@@ -2975,7 +3001,10 @@ class VodBrowser : AppCompatActivity() {
         drawers.close(restoreTopBar = false)
         binding.playerTopBar.visibility = View.GONE
         binding.btnPlayerShowControls.visibility = View.GONE
-        val returnedPlayUrl = currentPlayingEpisode?.playUrl
+        val returnedEpisode = currentPlayingEpisode
+        val returnedPlayUrl = returnedEpisode?.let { ep ->
+            episodeCatalog?.find(ep.playUrl, ep.title)?.episode?.playUrl ?: ep.playUrl
+        }
         currentPlayingEpisode = null
         currentResumeSec = 0
         lastOsdDurationSec = 0
@@ -2989,7 +3018,8 @@ class VodBrowser : AppCompatActivity() {
                 episodeCatalog?.find(it.playUrl, it.episodeTitle)?.episode?.playUrl ?: it.playUrl
             }
         }
-        renderDetailEpisodes(autoSelectHistoryRange = true)
+        // 先以剛退出的集數定位完整清單所屬 40 集分頁，避免未確認起播時焦點被舊歷史紀錄拉回舊頁
+        renderDetailEpisodes(autoSelectHistoryRange = true, preferredPlayUrl = returnedPlayUrl)
         if (isTvUi) {
             val targetIdx = detailEpisodeAdapter.indexOfPlayUrl(returnedPlayUrl)
                 .takeIf { it >= 0 }
@@ -3704,6 +3734,7 @@ class VodBrowser : AppCompatActivity() {
     override fun onPause() {
         startupPress.cancel()
         isActivityResumed = false
+        unregisterNetworkCallback()
         fallbackJob?.cancel()
         interaction.reset()
         autoNextJob?.cancel()
@@ -3716,18 +3747,41 @@ class VodBrowser : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
+        registerNetworkCallback()
         binding.rvCatalog.setItemViewCacheSize(posterViewLimit)
         nativePlayerController.onResume()
         playerController.onResume()
         SystemUiUtils.hideSystemBars(window)
         updateController.onResume()
         refreshYearOptionsIfNeeded()
+        if (screenMode == ScreenMode.BROWSE && browseMode == BrowseMode.CATEGORY) {
+            catalog.refreshIncompleteCategoryInPlace()
+        }
         if (warmupCompleted &&
             backgroundWarmupJob?.isActive != true &&
             System.currentTimeMillis() - lastWarmupCompletedAtMs >= repository.getCacheTtlMode().ttlMs
         ) {
             startBackgroundWarmup(initialDelayMs = 2000L)
         }
+    }
+
+    private fun registerNetworkCallback() {
+        if (networkCallbackRegistered) return
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        runCatching {
+            cm.registerNetworkCallback(request, networkCallback)
+            networkCallbackRegistered = true
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        if (!networkCallbackRegistered) return
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        runCatching { cm.unregisterNetworkCallback(networkCallback) }
+        networkCallbackRegistered = false
     }
 
     @Suppress("DEPRECATION")
